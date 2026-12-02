@@ -2,11 +2,19 @@ import SwiftUI
 import ImageIO
 import WebKit
 
+enum AppTab: Hashable {
+    case library, discover, favorites, more
+}
+
 @MainActor
 final class Shelf: ObservableObject {
     let api: API
     let webStore = WKWebsiteDataStore.nonPersistent()
     let covers = NSCache<NSString, UIImage>()
+    @Published var activeTab: AppTab = .library
+    @Published var libraryFilter = Filter()
+    @Published var favoritesFilter = Filter()
+    @Published private(set) var libraryJumpRevision = 0
     @Published var revision = 0
     @Published var syncError: String?
     // Chain writes per work so an older position cannot finish after a newer one.
@@ -18,17 +26,37 @@ final class Shelf: ObservableObject {
         covers.totalCostLimit = 48 * 1024 * 1024
     }
 
+    func openLibrary(with filter: Filter) {
+        libraryFilter = filter
+        libraryJumpRevision += 1
+        activeTab = .library
+    }
+
+    func resetCaches() {
+        covers.removeAllObjects()
+        for task in positions.values { task.cancel() }
+        positions.removeAll()
+        generations.removeAll()
+        syncError = nil
+        let store = webStore
+        store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {}
+    }
+
     func savePosition(_ id: Int, _ position: Int, status: String? = nil) {
         let previous = positions[id]
         let generation = UUID()
         generations[id] = generation
         positions[id] = Task {
             await previous?.value
-            if generations[id] != generation { return }
+            if Task.isCancelled || generations[id] != generation { return }
             var fields: [String: Any] = ["progress": position]
             if let status { fields["view_status"] = status }
             do { _ = try await api.patch(id, fields) }
-            catch { syncError = "进度未同步。\(error.localizedDescription)" }
+            catch {
+                if !Task.isCancelled {
+                    syncError = "进度未同步。\(error.localizedDescription)"
+                }
+            }
             if generations[id] == generation {
                 positions[id] = nil
                 generations[id] = nil
@@ -69,6 +97,7 @@ func decodedImage(_ data: Data, maxPixels: Int) async throws -> UIImage {
 
 struct LibraryRoot: View {
     let session: LoginSession
+    @EnvironmentObject private var connection: Connection
     @StateObject private var shelf: Shelf
     @StateObject private var downloads: FavoriteDownloads
     init(session: LoginSession) {
@@ -78,15 +107,29 @@ struct LibraryRoot: View {
         _downloads = StateObject(wrappedValue: FavoriteDownloads(api: api))
     }
     var body: some View {
-        TabView {
-            BrowseView(favorites: false).tabItem { Label("媒体库", systemImage: "rectangle.stack") }
-            DiscoverView().tabItem { Label("发现", systemImage: "safari") }
-            BrowseView(favorites: true).tabItem { Label("收藏", systemImage: "heart") }
-            MoreView(session: session).tabItem { Label("更多", systemImage: "ellipsis.circle") }
+        TabView(selection: $shelf.activeTab) {
+            BrowseView(favorites: false)
+                .tabItem { Label("媒体库", systemImage: "rectangle.stack") }
+                .tag(AppTab.library)
+            DiscoverView()
+                .tabItem { Label("发现", systemImage: "safari") }
+                .tag(AppTab.discover)
+            BrowseView(favorites: true)
+                .tabItem { Label("收藏", systemImage: "heart") }
+                .tag(AppTab.favorites)
+            MoreView(session: session)
+                .tabItem { Label("更多", systemImage: "ellipsis.circle") }
+                .tag(AppTab.more)
         }
         .environmentObject(shelf)
         .environmentObject(downloads)
         .onChange(of: downloads.libraryRevision) { _, _ in shelf.revision += 1 }
+        .onChange(of: connection.session?.id) { _, newID in
+            if newID != session.id { shelf.resetCaches() }
+        }
+        .onDisappear {
+            if connection.session?.id != session.id { shelf.resetCaches() }
+        }
         .alert("同步提示", isPresented: Binding(get: { shelf.syncError != nil }, set: { if !$0 { shelf.syncError = nil } })) {
             Button("好") { shelf.syncError = nil }
         } message: { Text(shelf.syncError ?? "") }
@@ -139,22 +182,42 @@ struct Filter: Equatable {
     var include: Set<String> = []
     var exclude: Set<String> = []
     var matchAll = true
+    var tagNamespace = ""
     var viewing = Viewing.all
     var search = ""
     var kind: MediaKind?
     var sort = Sort.date
+
+    var advancedCount: Int {
+        include.count
+            + exclude.count
+            + (minRating > 0 ? 1 : 0)
+            + (source.isEmpty ? 0 : 1)
+            + (tagNamespace.isEmpty ? 0 : 1)
+            + (viewing == .all ? 0 : 1)
+    }
+
+    func clearingAdvanced() -> Filter {
+        var clean = Filter()
+        clean.kind = kind
+        clean.search = search
+        clean.sort = sort
+        return clean
+    }
 }
 
 struct BrowseView: View {
     let favorites: Bool
     @EnvironmentObject private var shelf: Shelf
-    @State private var filter = Filter()
+    @State private var path = NavigationPath()
     @State private var items: [Media] = []
     @State private var offset = 0
     @State private var total: Int?
     @State private var hasMore = false
     @State private var busy = false
+    @State private var refreshing = false
     @State private var error: String?
+    @State private var failedReset = true
     @State private var generation = UUID()
     private let pageSize = 48
 
@@ -166,17 +229,27 @@ struct BrowseView: View {
     @State private var historyRevision = 0
     @State private var resumeIndex = 0
     @State private var loadedFilter: Filter?
+    @State private var loadedRevision = -1
     @Environment(\.horizontalSizeClass) private var sizeClass
     private var heading: String { favorites ? "收藏" : "媒体库" }
-    private var advancedCount: Int {
-        filter.include.count + filter.exclude.count + (filter.minRating > 0 ? 1 : 0) + (filter.source.isEmpty ? 0 : 1) + (filter.viewing == .all ? 0 : 1)
+    private var isActiveTab: Bool { favorites ? shelf.activeTab == .favorites : shelf.activeTab == .library }
+    private var filterBinding: Binding<Filter> {
+        favorites ? $shelf.favoritesFilter : $shelf.libraryFilter
     }
+    private var filter: Filter {
+        get { favorites ? shelf.favoritesFilter : shelf.libraryFilter }
+        nonmutating set {
+            if favorites { shelf.favoritesFilter = newValue }
+            else { shelf.libraryFilter = newValue }
+        }
+    }
+    private var advancedCount: Int { filter.advancedCount }
     private var spotlight: Media? {
         guard !favorites, filter == Filter() else { return nil }
         return history.first ?? items.first
     }
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 15) {
                     if let spotlight {
@@ -206,10 +279,15 @@ struct BrowseView: View {
                         Text(total.map { "\($0) 部作品" } ?? "作品").font(.headline)
                         Spacer()
                         Menu {
-                            Picker("排序", selection: $filter.sort) {
+                            Picker("排序", selection: filterBinding.sort) {
                                 ForEach(Sort.allCases, id: \.self) { Text($0.label).tag($0) }
                             }
-                            if filter.sort == .random { Button("换一批") { seed = Int.random(in: 1...999_999); Task { await load(reset: true) } } }
+                            if filter.sort == .random {
+                                Button("换一批") {
+                                    seed = Int.random(in: 1...999_999)
+                                    Task { await load(reset: true, preserveWindow: false) }
+                                }
+                            }
                         } label: { Label(filter.sort.label, systemImage: "arrow.up.arrow.down").font(.subheadline) }
                         Menu {
                             Button("紧凑列表") { list = true }
@@ -221,7 +299,7 @@ struct BrowseView: View {
                         }.accessibilityLabel("作品筛选")
                     }.padding(.horizontal)
                     if advancedCount > 0 {
-                        Button("清除 \(advancedCount) 项筛选") { var clean = Filter(); clean.kind = filter.kind; clean.search = filter.search; clean.sort = filter.sort; filter = clean }
+                        Button("清除 \(advancedCount) 项筛选") { filter = filter.clearingAdvanced() }
                             .font(.subheadline).padding(.horizontal)
                     }
                     let count = list ? 1 : min(6, max(1, columns) + (sizeClass == .regular ? 2 : 0))
@@ -232,15 +310,18 @@ struct BrowseView: View {
                         }
                     }.padding(.horizontal)
                     if let error {
-                        RetryView(message: error) { Task { await load(reset: items.isEmpty) } }
-                    } else if busy { ProgressView().frame(maxWidth: .infinity).padding() }
-                    else if items.isEmpty {
+                        RetryView(message: error) { Task { await load(reset: failedReset) } }
+                    } else if busy && !refreshing {
+                        ProgressView().frame(maxWidth: .infinity).padding()
+                    } else if items.isEmpty {
                         ContentUnavailableView(favorites && filter == Filter() ? "还没有收藏" : "没有找到作品",
                                                systemImage: favorites ? "heart" : "rectangle.stack",
                                                description: Text(favorites && filter == Filter() ? "在作品详情中点爱心，即可加入收藏。" : "试试其他关键词或筛选条件。"))
                     }
-                    if hasMore && !busy && error == nil {
-                        Button("载入更多") { Task { await load(reset: false) } }.frame(maxWidth: .infinity)
+                    if hasMore && (!busy || refreshing) && error == nil {
+                        Button("载入更多") { Task { await load(reset: false) } }
+                            .disabled(busy)
+                            .frame(maxWidth: .infinity)
                     }
                 }.padding(.vertical, 8)
             }.background(Color(.systemGroupedBackground))
@@ -259,7 +340,7 @@ struct BrowseView: View {
             .safeAreaInset(edge: .top, spacing: 0) {
                 HStack(spacing: 9) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField("搜索标题、作者或标签", text: $filter.search)
+                    TextField("搜索标题、作者或标签", text: filterBinding.search)
                         .textInputAutocapitalization(.never).autocorrectionDisabled().submitLabel(.search)
                         .accessibilityIdentifier("library-search")
                     if !filter.search.isEmpty {
@@ -270,12 +351,23 @@ struct BrowseView: View {
                     .padding(.horizontal).padding(.vertical, 5).background(Color(.systemGroupedBackground))
             }.scrollDismissesKeyboard(.interactively)
             .sheet(isPresented: $filterSheet) { FilterSheet(selection: filter) { filter = $0 } }
-            .refreshable { historyRevision += 1; await load(reset: true) }
+            .refreshable {
+                if !favorites { historyRevision += 1 }
+                await load(reset: true)
+            }
             .navigationDestination(for: Int.self) { id in
                 MediaDetail(id: id, neighbors: items)
                     .toolbar(.visible, for: .navigationBar)
             }
-            .task(id: filter) { if loadedFilter != filter { await load(reset: true, debounce: !filter.search.isEmpty) } }
+            .onChange(of: shelf.libraryJumpRevision) { _, _ in
+                if !favorites { path = NavigationPath() }
+            }
+            .task(id: filter) {
+                if loadedFilter != filter {
+                    let searchChanged = loadedFilter?.search != filter.search
+                    await load(reset: true, debounce: searchChanged && !filter.search.isEmpty)
+                }
+            }
             .task(id: historyRevision) {
                 guard !favorites else { return }
                 let recent = try? await shelf.api.get([Media].self, "mobile/media", query: [.init(name: "sort", value: "opened"), .init(name: "view_status", value: "viewing"), .init(name: "limit", value: "8")])
@@ -284,7 +376,20 @@ struct BrowseView: View {
                     resumeIndex = min(resumeIndex, max(0, history.count - 1))
                 }
             }
-            .onChange(of: shelf.revision) { _, _ in historyRevision += 1; Task { await load(reset: true) } }
+            .onChange(of: shelf.revision) { _, _ in
+                if !favorites { historyRevision += 1 }
+                if loadedFilter != nil { Task { await load(reset: true) } }
+            }
+            .onChange(of: shelf.activeTab) { _, _ in
+                guard isActiveTab, loadedFilter != nil, loadedRevision != shelf.revision else { return }
+                if !favorites { historyRevision += 1 }
+                Task { await load(reset: true) }
+            }
+            .onAppear {
+                guard isActiveTab, loadedFilter != nil, loadedRevision != shelf.revision, !busy else { return }
+                if !favorites { historyRevision += 1 }
+                Task { await load(reset: true) }
+            }
         }
     }
 
@@ -299,23 +404,32 @@ struct BrowseView: View {
         }.accessibilityAddTraits(filter.kind == kind ? .isSelected : [])
     }
 
-    @MainActor private func load(reset: Bool, debounce: Bool = false) async {
+    @MainActor private func load(reset: Bool, debounce: Bool = false, preserveWindow: Bool = true) async {
         if !reset && busy { return }
         let request = UUID()
         generation = request
         let selection = filter
-        let retainWindow = reset && selection == loadedFilter
+        let targetRevision = shelf.revision
+        let retainWindow = reset && preserveWindow && selection == loadedFilter && !items.isEmpty
         let targetCount = retainWindow ? max(pageSize, offset) : pageSize
         if reset && !retainWindow { items = []; offset = 0; total = nil; hasMore = false; loadedFilter = nil }
         error = nil
+        failedReset = reset
         busy = true
-        defer { if request == generation { busy = false } }
+        refreshing = retainWindow
+        defer {
+            if request == generation {
+                busy = false
+                refreshing = false
+            }
+        }
         do {
             if debounce { try await Task.sleep(for: .milliseconds(300)) }
             var query = [URLQueryItem(name: "sort", value: selection.sort.rawValue)]
             if let kind = selection.kind { query.append(.init(name: "media_type", value: kind.rawValue)) }
             if selection.viewing != .all { query.append(.init(name: "view_status", value: selection.viewing.rawValue)) }
-            if !selection.search.isEmpty { query.append(.init(name: "search", value: selection.search)) }
+            let trimmedSearch = selection.search.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedSearch.isEmpty { query.append(.init(name: "search", value: trimmedSearch)) }
             if favorites { query.append(.init(name: "favorite", value: "true")) }
             query.append(.init(name: "is_missing", value: "false"))
             if !selection.source.isEmpty { query.append(.init(name: "source_site", value: selection.source)) }
@@ -325,6 +439,7 @@ struct BrowseView: View {
                 query.append(.init(name: "tag_mode", value: selection.matchAll ? "all" : "any"))
             }
             if !selection.exclude.isEmpty { query.append(.init(name: "exclude_tags", value: selection.exclude.sorted().joined(separator: ","))) }
+            if !selection.tagNamespace.isEmpty { query.append(.init(name: "tag_namespace", value: selection.tagNamespace)) }
             if selection.sort == .random { query.append(.init(name: "seed", value: String(seed))) }
             var cursor = reset ? 0 : offset
             var collected = reset ? [] : items
@@ -345,6 +460,7 @@ struct BrowseView: View {
             }
             items = collected
             loadedFilter = selection
+            loadedRevision = targetRevision
             total = filteredTotal
             offset = cursor
             hasMore = more

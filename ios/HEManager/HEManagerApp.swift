@@ -3,24 +3,51 @@ import SwiftUI
 @MainActor
 final class Connection: ObservableObject {
     @Published private(set) var session: LoginSession?
+    @Published private(set) var restoring = false
     @Published var message: String?
     init() {
-        do { session = try Vault.read() }
-        catch { message = error.localizedDescription }
+        do {
+            if let saved = try Vault.read() {
+                session = LoginSession(base: saved.base, token: saved.token, account: saved.account, id: UUID())
+                restoring = true
+            }
+        } catch { message = error.localizedDescription }
     }
+
+    func validateRestoredSession() async throws {
+        guard restoring, let saved = session else { return }
+        let account: Account
+        do {
+            account = try await API(base: saved.base, identity: saved).get(Account.self, "auth/me")
+        } catch let error as ServerError where error.status == 401 {
+            if session?.id == saved.id { disconnect(expired: true) }
+            return
+        }
+        try Task.checkCancellation()
+        guard session?.id == saved.id else { return }
+        let updated = LoginSession(base: saved.base, token: saved.token, account: account, id: saved.id)
+        try? Vault.save(updated)
+        session = updated
+        restoring = false
+    }
+
     func accept(base: URL, reply: LoginReply) throws {
         let login = LoginSession(base: base, token: reply.accessToken, account: reply.user, id: UUID())
         try Vault.save(login)
         UserDefaults.standard.set(base.absoluteString, forKey: "lastServer")
+        URLCache.shared.removeAllCachedResponses()
         message = nil
         session = login
+        restoring = false
     }
     func disconnect(expired: Bool = false) {
         guard let old = session else { return }
-        do { try Vault.clear() }
-        catch { message = error.localizedDescription; return }
+        URLCache.shared.removeAllCachedResponses()
         session = nil
-        if expired { message = "登录已过期，请重新登录。" }
+        restoring = false
+        message = expired ? "登录已过期，请重新登录。" : nil
+        do { try Vault.clear() }
+        catch { message = error.localizedDescription }
         if !expired {
             Task { _ = try? await API(base: old.base, identity: old).data("auth/logout", method: "POST") }
         }
@@ -34,7 +61,9 @@ struct HEManagerApp: App {
     var body: some Scene {
         WindowGroup {
             Group {
-                if let session = connection.session {
+                if connection.restoring {
+                    RestoreSessionView()
+                } else if let session = connection.session {
                     LibraryRoot(session: session).id(session.id)
                 } else {
                     SignInView()
@@ -49,6 +78,31 @@ struct HEManagerApp: App {
             .alert("连接提示", isPresented: Binding(get: { connection.message != nil }, set: { if !$0 { connection.message = nil } })) {
                 Button("好") { connection.message = nil }
             } message: { Text(connection.message ?? "") }
+        }
+    }
+}
+
+private struct RestoreSessionView: View {
+    @EnvironmentObject private var connection: Connection
+    @State private var problem: String?
+    @State private var retry = 0
+
+    var body: some View {
+        VStack(spacing: 16) {
+            if let problem {
+                RetryView(message: problem) { retry += 1 }
+                Button("更换服务器") { connection.disconnect() }
+            } else {
+                ProgressView("正在验证登录状态…")
+            }
+        }
+        .padding()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(.systemGroupedBackground))
+        .task(id: retry) {
+            problem = nil
+            do { try await connection.validateRestoredSession() }
+            catch { if !Task.isCancelled { problem = connectionProblem(error) } }
         }
     }
 }
@@ -75,8 +129,13 @@ struct SignInView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     if let verified {
                         Label(verified.absoluteString, systemImage: "server.rack").font(.subheadline).foregroundStyle(.secondary)
-                        Button("更换服务器") { self.verified = nil; password = ""; problem = nil }
-                            .font(.subheadline)
+                        Button("更换服务器") {
+                            self.verified = nil
+                            username = ""
+                            password = ""
+                            problem = nil
+                            bootstrap = false
+                        }.font(.subheadline)
                         TextField("用户名", text: $username).textContentType(.username)
                             .accessibilityIdentifier("username").fieldStyle()
                         SecureField(bootstrap ? "密码（至少 10 位）" : "密码", text: $password)
@@ -93,15 +152,17 @@ struct SignInView: View {
                             if busy { ProgressView().tint(.white) }
                             Text(verified == nil ? "连接服务器" : bootstrap ? "创建并登录" : "登录").fontWeight(.semibold)
                         }.frame(maxWidth: .infinity).padding(.vertical, 7)
-                    }.buttonStyle(.borderedProminent).disabled(busy || (verified != nil && (username.isEmpty || password.isEmpty)))
+                    }.buttonStyle(.borderedProminent).disabled(busy || (verified != nil && (trimmedUsername.isEmpty || password.isEmpty)))
                         .accessibilityIdentifier("submit")
                 }.disabled(busy)
             }.frame(maxWidth: 430).padding(.horizontal, 20).padding(.top, 32).padding(.bottom, 24)
             .frame(maxWidth: .infinity)
         }.background(Color(.systemGroupedBackground)).scrollDismissesKeyboard(.interactively)
     }
+    private var trimmedUsername: String { username.trimmingCharacters(in: .whitespacesAndNewlines) }
+
     private func submit() {
-        guard !busy else { return }
+        guard !busy, verified == nil || (!trimmedUsername.isEmpty && !password.isEmpty) else { return }
         busy = true
         problem = nil
         Task {
@@ -109,8 +170,10 @@ struct SignInView: View {
             do {
                 if let verified {
                     let api = API(base: verified, identity: nil)
-                    let name = username.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if bootstrap && (name.count < 3 || password.count < 10) { throw ServerError("用户名至少 3 位，密码至少 10 位。") }
+                    let name = trimmedUsername
+                    if bootstrap && (!(3...40).contains(name.unicodeScalars.count) || !(10...128).contains(password.unicodeScalars.count)) {
+                        throw ServerError("用户名需为 3 至 40 位，密码需为 10 至 128 位。")
+                    }
                     let bytes = try await api.data(bootstrap ? "auth/bootstrap" : "auth/login", method: "POST", body: ["username": name, "password": password]).0
                     try connection.accept(base: verified, reply: api.decode(LoginReply.self, bytes))
                 } else {
@@ -119,8 +182,25 @@ struct SignInView: View {
                     bootstrap = !status.hasUsers
                     verified = base
                 }
-            } catch { problem = error.localizedDescription }
+            } catch let error as ServerError where verified != nil && error.status == 401 {
+                problem = "用户名或密码错误。"
+            } catch let error as ServerError where verified != nil && error.status == 429 {
+                problem = "登录失败次数过多，请稍后再试。"
+            } catch let error as ServerError where bootstrap && error.status == 409 {
+                bootstrap = false
+                password = ""
+                problem = "服务器已创建管理员账号，请直接登录。"
+            } catch { problem = connectionProblem(error) }
         }
+    }
+}
+
+private func connectionProblem(_ error: Error) -> String {
+    switch (error as? URLError)?.code {
+    case .timedOut: return "连接服务器超时，请检查地址和网络后重试。"
+    case .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost, .networkConnectionLost, .notConnectedToInternet:
+        return "无法连接服务器，请检查地址和网络后重试。"
+    default: return error.localizedDescription
     }
 }
 

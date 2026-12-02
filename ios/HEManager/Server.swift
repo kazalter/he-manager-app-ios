@@ -26,7 +26,11 @@ enum MediaKind: String, CaseIterable {
 }
 
 struct Media: Decodable, Identifiable {
-    struct Tag: Decodable, Identifiable { let id: Int; let name: String }
+    struct Tag: Decodable, Identifiable {
+        let id: Int
+        let name: String
+        let namespace: String?
+    }
     let id: Int
     let title: String
     let mediaType: String
@@ -40,6 +44,13 @@ struct Media: Decodable, Identifiable {
     let viewStatus: String
     let rating: Int
     let sourceSite: String?
+    let sourceUrl: String?
+    let relativePath: String?
+    let createdAt: String?
+    let width: Int?
+    let height: Int?
+    let `extension`: String?
+    let duplicateStatus: String?
     let lastOpenedAt: String?
     let fileSize: Int64
     var kind: MediaKind? { MediaKind(rawValue: mediaType) }
@@ -62,10 +73,12 @@ extension Int {
 struct ServerError: LocalizedError {
     let message: String
     let status: Int?
+    let code: String?
     var errorDescription: String? { message }
-    init(_ message: String, status: Int? = nil) {
+    init(_ message: String, status: Int? = nil, code: String? = nil) {
         self.message = message
         self.status = status
+        self.code = code
     }
 }
 
@@ -153,27 +166,72 @@ struct API {
 
     func data(_ path: String, query: [URLQueryItem] = [], method: String = "GET", body: [String: Any]? = nil,
               timeout: TimeInterval = 20) async throws -> (Data, HTTPURLResponse) {
-        var request = URLRequest(url: url(path, query))
-        request.timeoutInterval = timeout
-        request.httpMethod = method
-        if let identity { request.setValue("Bearer " + identity.token, forHTTPHeaderField: "Authorization") }
+        var request = request(path, query: query, method: method, timeout: timeout)
         if let body {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
+        return try await send(request, path: path)
+    }
+
+    func uploadMultipart(_ path: String, fileField: String, fileName: String, mimeType: String,
+                         fileData: Data, fields: [String: String] = [:],
+                         timeout: TimeInterval = 120) async throws -> (Data, HTTPURLResponse) {
+        let headerValues = [fileField, fileName, mimeType] + Array(fields.keys)
+        guard headerValues.allSatisfy({ !$0.isEmpty && $0.rangeOfCharacter(from: .controlCharacters) == nil }) else {
+            throw ServerError("上传的文件名或表单字段无效。")
+        }
+        func quoted(_ value: String) -> String {
+            value.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        }
+
+        let boundary = "HEManager-\(UUID().uuidString)"
+        var body = Data()
+        for (name, value) in fields.sorted(by: { $0.key < $1.key }) {
+            body.append(contentsOf: "--\(boundary)\r\nContent-Disposition: form-data; name=\"\(quoted(name))\"\r\n\r\n\(value)\r\n".utf8)
+        }
+        body.append(contentsOf: "--\(boundary)\r\nContent-Disposition: form-data; name=\"\(quoted(fileField))\"; filename=\"\(quoted(fileName))\"\r\n".utf8)
+        body.append(contentsOf: "Content-Type: \(mimeType)\r\n\r\n".utf8)
+        body.append(fileData)
+        body.append(contentsOf: "\r\n--\(boundary)--\r\n".utf8)
+
+        var request = request(path, method: "POST", timeout: timeout)
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        request.httpBody = body
+        return try await send(request, path: path)
+    }
+
+    private func request(_ path: String, query: [URLQueryItem] = [], method: String, timeout: TimeInterval) -> URLRequest {
+        var request = URLRequest(url: url(path, query))
+        request.timeoutInterval = timeout
+        request.httpMethod = method
+        if let identity { request.setValue("Bearer " + identity.token, forHTTPHeaderField: "Authorization") }
+        return request
+    }
+
+    private func send(_ request: URLRequest, path: String) async throws -> (Data, HTTPURLResponse) {
         let (bytes, response) = try await Self.transport.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw ServerError("服务器响应无效。") }
         guard (200..<300).contains(http.statusCode) else {
             let detail = (try? JSONSerialization.jsonObject(with: bytes) as? [String: Any])?["detail"]
-            let message = detail as? String ?? (detail as? [String: Any])?["message"] as? String
-            // This endpoint also reports invalid upstream credentials as HTTP 401.
-            let upstreamLogin = path == "external/asmr/sync" && message?.hasPrefix("asmr.one 登录失败") == true
-            if http.statusCode == 401, let identity, !upstreamLogin {
+            let structured = detail as? [String: Any]
+            let code = structured?["code"] as? String
+            let validation = (detail as? [[String: Any]])?
+                .compactMap { ($0["msg"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .joined(separator: "；")
+            let message = (detail as? String ?? structured?["message"] as? String ?? validation)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let endpoint = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            let asmrLogin = endpoint == "external/asmr/sync" && message?.hasPrefix("asmr.one 登录失败") == true
+            let pawchiveLogin = endpoint.hasPrefix("external/pawchive/") &&
+                (code == "ACCOUNT_AUTH_REQUIRED" || code == "INVALID_ACCOUNT_CREDENTIALS")
+            if http.statusCode == 401, let identity, !asmrLogin, !pawchiveLogin {
                 await MainActor.run { NotificationCenter.default.post(name: Self.expired, object: identity.id) }
                 throw ServerError("登录已过期，请重新登录。", status: 401)
             }
             let fallback = http.statusCode == 403 ? "当前账号没有权限。" : "服务器返回 HTTP \(http.statusCode)。"
-            throw ServerError(message ?? fallback, status: http.statusCode)
+            throw ServerError(message.flatMap { $0.isEmpty ? nil : $0 } ?? fallback, status: http.statusCode, code: code)
         }
         return (bytes, http)
     }

@@ -26,10 +26,22 @@ struct FilterSheet: View {
                         Text("本地").tag("local")
                         Text("X").tag("x")
                         Text("WNACG").tag("wnacg")
+                        Text("ASMR").tag("asmr")
+                        Text("Pawchive").tag("pawchive")
                     }
                     Picker("最低评分", selection: $filter.minRating) {
                         Text("不限").tag(0)
                         ForEach(1...5, id: \.self) { Text("\($0) 星").tag($0) }
+                    }
+                    if !filter.tagNamespace.isEmpty {
+                        HStack {
+                            Text("标签分类")
+                            Spacer()
+                            Text(namespaceLabel(filter.tagNamespace)).foregroundStyle(.secondary)
+                            Button { filter.tagNamespace = "" } label: {
+                                Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                            }.buttonStyle(.borderless).accessibilityLabel("清除标签分类")
+                        }
                     }
                 }
                 Section("标签") {
@@ -38,10 +50,17 @@ struct FilterSheet: View {
                         Text("包含任一").tag(false)
                     }.pickerStyle(.segmented)
                     TextField("查找标签", text: $search).autocorrectionDisabled()
+                    let namespaces = Dictionary(tags.map { ($0.name, $0.namespace) }, uniquingKeysWith: { first, _ in first })
                     let names = filter.include.union(filter.exclude).sorted()
-                    ForEach(names, id: \.self) { name in row(name) }
-                    ForEach(tags.filter { !names.contains($0.name) }, id: \.id) { tag in row(tag.name) }
+                    ForEach(names, id: \.self) { name in row(name, namespace: namespaces[name] ?? nil) }
+                    ForEach(tags.filter { !names.contains($0.name) }, id: \.id) { tag in row(tag.name, namespace: tag.namespace) }
                     if let problem { RetryView(message: problem) { retry += 1 } }
+                }
+                Section {
+                    Button("重置筛选", role: .destructive) {
+                        filter = filter.clearingAdvanced()
+                        search = ""
+                    }.disabled(filter.advancedCount == 0 && filter.matchAll)
                 }
             }.navigationTitle("作品筛选").navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -59,9 +78,17 @@ struct FilterSheet: View {
             }
         }
     }
-    private func row(_ name: String) -> some View {
-        HStack {
+    private func row(_ name: String, namespace: String? = nil) -> some View {
+        HStack(spacing: 8) {
             Text(name)
+            if let badge = namespaceBadge(namespace) {
+                Text(badge)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color(.tertiarySystemFill), in: Capsule())
+            }
             Spacer()
             Button {
                 filter.exclude.remove(name)
@@ -73,6 +100,26 @@ struct FilterSheet: View {
                 if !filter.exclude.insert(name).inserted { filter.exclude.remove(name) }
             } label: { Image(systemName: filter.exclude.contains(name) ? "minus.circle.fill" : "minus.circle") }
                 .buttonStyle(.borderless).accessibilityLabel("排除\(name)")
+        }
+    }
+
+    private func namespaceBadge(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty, trimmed.lowercased() != "general" else { return nil }
+        return namespaceLabel(trimmed)
+    }
+
+    private func namespaceLabel(_ raw: String) -> String {
+        switch raw.lowercased() {
+        case "general": return "通用"
+        case "artist": return "作者"
+        case "circle": return "社团"
+        case "parody": return "原作"
+        case "character": return "角色"
+        case "category": return "分类"
+        case "language": return "语言"
+        case "source": return "来源"
+        default: return raw
         }
     }
 }
