@@ -1,0 +1,2078 @@
+import AVKit
+import SwiftUI
+
+@MainActor
+final class PawchiveStore: ObservableObject {
+    enum ServiceState: Equatable {
+        case loading
+        case enabled
+        case disabled(String)
+        case failed(String)
+    }
+
+    @Published private(set) var serviceState: ServiceState = .loading
+    @Published private(set) var capabilities: PawchiveCapabilities?
+
+    @Published private(set) var accountConnected = false
+    @Published private(set) var accountLoading = false
+    @Published var accountError: String?
+
+    @Published private(set) var localFavorites: [PawchiveCreator] = []
+    @Published private(set) var localFavoritesLoading = false
+    @Published var localFavoritesError: String?
+
+    @Published private(set) var accountFavorites: [PawchiveCreator] = []
+    @Published private(set) var accountFavoritesLoading = false
+    @Published var accountFavoritesError: String?
+
+    @Published private(set) var busyLocalFavoriteIDs: Set<String> = []
+    @Published private(set) var busyAccountFavoriteIDs: Set<String> = []
+    @Published var notice: String?
+
+    func bootstrap(api: API) async {
+        serviceState = .loading
+        do {
+            let caps = try await api.pawchiveCapabilities()
+            try Task.checkCancellation()
+            capabilities = caps
+            serviceState = .enabled
+            async let localLoad: Void = refreshLocalFavorites(api: api)
+            async let accountLoad: Void = refreshAccountStatus(api: api)
+            _ = await (localLoad, accountLoad)
+        } catch let error as PawchiveAPIError where error.isDisabled {
+            if !Task.isCancelled {
+                capabilities = nil
+                serviceState = .disabled(error.message)
+            }
+        } catch {
+            if !Task.isCancelled {
+                serviceState = .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    func refreshLocalFavorites(api: API) async {
+        localFavoritesLoading = true
+        localFavoritesError = nil
+        defer { localFavoritesLoading = false }
+        do {
+            let items = try await api.pawchiveLocalFavorites()
+            try Task.checkCancellation()
+            localFavorites = items
+        } catch {
+            if !Task.isCancelled {
+                localFavoritesError = error.localizedDescription
+            }
+        }
+    }
+
+    func refreshAccountStatus(api: API) async {
+        accountLoading = true
+        accountError = nil
+        defer { accountLoading = false }
+        do {
+            let status = try await api.pawchiveAccountStatus()
+            try Task.checkCancellation()
+            accountConnected = status.connected
+            if status.connected {
+                await refreshAccountFavorites(api: api)
+            } else {
+                accountFavorites = []
+                accountFavoritesError = nil
+            }
+        } catch {
+            if !Task.isCancelled {
+                accountConnected = false
+                accountFavorites = []
+                accountError = error.localizedDescription
+            }
+        }
+    }
+
+    func refreshAccountFavorites(api: API) async {
+        accountFavoritesLoading = true
+        accountFavoritesError = nil
+        defer { accountFavoritesLoading = false }
+        do {
+            let items = try await api.pawchiveAccountFavorites()
+            try Task.checkCancellation()
+            accountFavorites = items
+            accountConnected = true
+        } catch let error as PawchiveAPIError where error.isAccountAuthRequired {
+            if !Task.isCancelled {
+                accountConnected = false
+                accountFavorites = []
+                accountFavoritesError = error.message
+            }
+        } catch {
+            if !Task.isCancelled {
+                accountFavoritesError = error.localizedDescription
+            }
+        }
+    }
+
+    func isLocalFavorite(_ creator: PawchiveCreator) -> Bool {
+        localFavorites.contains { $0.id == creator.id }
+    }
+
+    func isAccountFavorite(_ creator: PawchiveCreator) -> Bool {
+        accountFavorites.contains { $0.id == creator.id }
+    }
+
+    func toggleLocalFavorite(_ creator: PawchiveCreator, api: API) async {
+        guard busyLocalFavoriteIDs.insert(creator.id).inserted else { return }
+        defer { busyLocalFavoriteIDs.remove(creator.id) }
+        localFavoritesError = nil
+        notice = nil
+        do {
+            if isLocalFavorite(creator) {
+                try await api.pawchiveRemoveLocalFavorite(service: creator.service, creatorId: creator.creatorId)
+                localFavorites.removeAll { $0.id == creator.id }
+                notice = "已取消本地收藏 \(creator.displayName)"
+            } else {
+                let saved = try await api.pawchiveSaveLocalFavorite(creator)
+                localFavorites.removeAll { $0.id == saved.id }
+                localFavorites.insert(saved, at: 0)
+                notice = "已加入本地收藏 \(saved.displayName)"
+            }
+        } catch {
+            localFavoritesError = error.localizedDescription
+        }
+    }
+
+    /// Returns false when the user must connect a Pawchive account before modifying account favorites.
+    func toggleAccountFavorite(_ creator: PawchiveCreator, api: API) async -> Bool {
+        guard accountConnected else { return false }
+        guard busyAccountFavoriteIDs.insert(creator.id).inserted else { return true }
+        defer { busyAccountFavoriteIDs.remove(creator.id) }
+        accountFavoritesError = nil
+        notice = nil
+        do {
+            let exists = isAccountFavorite(creator)
+            try await api.pawchiveSetAccountFavorite(service: creator.service, creatorId: creator.creatorId, favorite: !exists)
+            if exists {
+                accountFavorites.removeAll { $0.id == creator.id }
+                notice = "已取消账号收藏 \(creator.displayName)"
+            } else {
+                accountFavorites.insert(creator, at: 0)
+                notice = "已加入账号收藏 \(creator.displayName)"
+            }
+            return true
+        } catch let error as PawchiveAPIError where error.isAccountAuthRequired {
+            accountConnected = false
+            accountFavorites = []
+            accountFavoritesError = error.message
+            return false
+        } catch {
+            accountFavoritesError = error.localizedDescription
+            return true
+        }
+    }
+
+    func loginAccount(username: String, password: String, api: API) async throws {
+        let reply = try await api.pawchiveAccountLogin(username: username, password: password)
+        accountConnected = reply.connected
+        accountFavorites = reply.items ?? []
+        accountError = nil
+        accountFavoritesError = nil
+        notice = "已连接 Pawchive 账号。"
+    }
+
+    func logoutAccount(api: API) async throws {
+        try await api.pawchiveAccountLogout()
+        accountConnected = false
+        accountFavorites = []
+        accountError = nil
+        accountFavoritesError = nil
+        notice = "已退出 Pawchive 账号。"
+    }
+}
+
+private enum PawchiveTab: String, CaseIterable, Identifiable {
+    case search, local, account
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .search: "搜索作者"
+        case .local: "本地收藏"
+        case .account: "账号收藏"
+        }
+    }
+    var accessibilityID: String { "pawchive-tab-\(rawValue)" }
+}
+
+struct PawchiveView: View {
+    @EnvironmentObject private var shelf: Shelf
+    @StateObject private var store = PawchiveStore()
+    @State private var selectedTab: PawchiveTab = .search
+    @State private var reloadTick = 0
+    @State private var showingAccountSheet = false
+    @State private var directCreator: PawchiveCreator?
+
+    // Creator directory / search state
+    @State private var searchDraft = ""
+    @State private var committedQuery = ""
+    @State private var selectedService = ""
+    @State private var selectedSort: PawchiveCreatorSort = .popular
+    @State private var directoryItems: [PawchiveCreator] = []
+    @State private var directoryServices: [String] = []
+    @State private var directoryPage = 0
+    @State private var directoryTotal = 0
+    @State private var directoryHasMore = false
+    @State private var directoryStale = false
+    @State private var directoryPopularityAvailable = true
+    @State private var directoryLoading = false
+    @State private var directoryError: String?
+    @State private var directoryLoadedOnce = false
+    @State private var directoryGeneration = UUID()
+
+    // Local & account favorite filter
+    @State private var favoriteServiceFilter = ""
+    @FocusState private var searchFocused: Bool
+
+    private var availableServices: [String] {
+        var set = Set(["patreon", "fanbox", "discord"])
+        set.formUnion(directoryServices)
+        set.formUnion(store.localFavorites.map(\.service))
+        set.formUnion(store.accountFavorites.map(\.service))
+        return set.sorted()
+    }
+
+    private var filteredLocalFavorites: [PawchiveCreator] {
+        store.localFavorites.filter { favoriteServiceFilter.isEmpty || $0.service == favoriteServiceFilter }
+    }
+
+    private var filteredAccountFavorites: [PawchiveCreator] {
+        store.accountFavorites.filter { favoriteServiceFilter.isEmpty || $0.service == favoriteServiceFilter }
+    }
+
+    var body: some View {
+        Group {
+            switch store.serviceState {
+            case .loading:
+                ProgressView("检查 Pawchive 服务")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(.systemGroupedBackground))
+            case .disabled(let message):
+                ContentUnavailableView {
+                    Label("Pawchive 服务未启用", systemImage: "pawprint")
+                } description: {
+                    Text(message)
+                } actions: {
+                    Button("重试") { reloadTick += 1 }
+                        .buttonStyle(.borderedProminent)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(.systemGroupedBackground))
+                .accessibilityIdentifier("pawchive-disabled")
+            case .failed(let message):
+                RetryView(message: message) { reloadTick += 1 }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(.systemGroupedBackground))
+            case .enabled:
+                enabledContent
+            }
+        }
+        .accessibilityIdentifier("pawchive-view")
+        .navigationTitle("Pawchive")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if store.serviceState == .enabled {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        showingAccountSheet = true
+                    } label: {
+                        Image(systemName: store.accountConnected ? "person.crop.circle.badge.checkmark" : "person.crop.circle")
+                            .accessibilityLabel(store.accountConnected ? "Pawchive 账号已连接" : "连接 Pawchive 账号")
+                    }
+                    NavigationLink {
+                        PawchiveDownloadsView()
+                    } label: {
+                        Image(systemName: "arrow.down.circle")
+                            .accessibilityLabel("Pawchive 下载任务")
+                    }
+                }
+            }
+        }
+        .navigationDestination(item: $directCreator) { creator in
+            PawchiveCreatorView(creator: creator, store: store)
+        }
+        .sheet(isPresented: $showingAccountSheet) {
+            PawchiveAccountSheet(store: store)
+        }
+        .task(id: reloadTick) {
+            await store.bootstrap(api: shelf.api)
+            if store.serviceState == .enabled, !directoryLoadedOnce {
+                await loadDirectory(reset: true)
+            }
+        }
+    }
+
+    private var enabledContent: some View {
+        List {
+            Section {
+                tabSelector
+                    .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+                    .listRowBackground(Color.clear)
+            }
+
+            if let notice = store.notice {
+                Section {
+                    HStack {
+                        Text(notice)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button {
+                            store.notice = nil
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.tertiary)
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("关闭提示")
+                    }
+                }
+            }
+
+            switch selectedTab {
+            case .search:
+                searchSection
+            case .local:
+                localFavoritesSection
+            case .account:
+                accountFavoritesSection
+            }
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .refreshable {
+            await refreshCurrentTab()
+        }
+    }
+
+    private var tabSelector: some View {
+        HStack(spacing: 6) {
+            ForEach(PawchiveTab.allCases) { tab in
+                let active = selectedTab == tab
+                Button {
+                    selectedTab = tab
+                    if tab == .search && !directoryLoadedOnce && !directoryLoading {
+                        Task { await loadDirectory(reset: true) }
+                    }
+                } label: {
+                    Text(tabLabel(tab))
+                        .font(.subheadline.weight(.medium))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .foregroundStyle(active ? Color.white : .primary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(
+                            active ? Color.heAccent : Color(.secondarySystemGroupedBackground),
+                            in: Capsule()
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(active ? .isSelected : [])
+                .accessibilityIdentifier(tab.accessibilityID)
+            }
+        }
+    }
+
+    private func tabLabel(_ tab: PawchiveTab) -> String {
+        switch tab {
+        case .search: "搜索作者"
+        case .local: store.localFavorites.isEmpty ? "本地收藏" : "本地收藏 \(store.localFavorites.count)"
+        case .account: store.accountConnected && !store.accountFavorites.isEmpty
+            ? "账号收藏 \(store.accountFavorites.count)" : "账号收藏"
+        }
+    }
+
+    @ViewBuilder
+    private var searchSection: some View {
+        Section {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                TextField("作者名、ID 或粘贴主页链接", text: $searchDraft)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.search)
+                    .focused($searchFocused)
+                    .onSubmit { submitCreatorSearch() }
+                    .accessibilityIdentifier("pawchive-search")
+                if !searchDraft.isEmpty {
+                    Button {
+                        searchDraft = ""
+                        committedQuery = ""
+                        if selectedSort == .relevance { selectedSort = .popular }
+                        Task { await loadDirectory(reset: true) }
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("清除搜索")
+                }
+                Button("搜索") { submitCreatorSearch() }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+            }
+
+            HStack {
+                Picker("平台", selection: $selectedService) {
+                    Text("全部平台").tag("")
+                    ForEach(availableServices, id: \.self) { service in
+                        Text(PawchiveFormatting.serviceTitle(service)).tag(service)
+                    }
+                }
+                .onChange(of: selectedService) { _, _ in
+                    Task { await loadDirectory(reset: true) }
+                }
+
+                Spacer(minLength: 8)
+
+                Picker("排序", selection: $selectedSort) {
+                    Text(PawchiveCreatorSort.popular.label).tag(PawchiveCreatorSort.popular)
+                    Text(PawchiveCreatorSort.updated.label).tag(PawchiveCreatorSort.updated)
+                    if !committedQuery.isEmpty {
+                        Text(PawchiveCreatorSort.relevance.label).tag(PawchiveCreatorSort.relevance)
+                    }
+                }
+                .onChange(of: selectedSort) { _, _ in
+                    Task { await loadDirectory(reset: true) }
+                }
+            }
+            .labelsHidden()
+        } footer: {
+            Text("可直接输入作者名、ID，或粘贴 pawchive.pw 作者链接 / service/id 直达作品页。")
+        }
+
+        if directoryStale {
+            Section {
+                Label("来源更新暂有延迟，当前显示上次成功同步的作者目录。", systemImage: "clock.badge.exclamationmark")
+                    .font(.footnote)
+                    .foregroundStyle(.orange)
+            }
+        }
+        if !directoryPopularityAvailable && !directoryItems.isEmpty {
+            Section {
+                Text("来源暂未提供收藏人数，当前按最近更新排序。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        }
+
+        Section(directorySectionTitle) {
+            if let directoryError, directoryItems.isEmpty {
+                RetryView(message: directoryError) { Task { await loadDirectory(reset: true) } }
+            } else if directoryLoading && directoryItems.isEmpty {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text("正在读取作者目录…")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            } else if directoryItems.isEmpty {
+                ContentUnavailableView(
+                    "没有找到匹配作者",
+                    systemImage: "magnifyingglass",
+                    description: Text("试试其他关键词、作者 ID，或直接粘贴作者主页链接。")
+                )
+            } else {
+                ForEach(directoryItems) { creator in
+                    creatorLinkRow(creator, favoriteMode: .local)
+                }
+                if let directoryError {
+                    RetryView(message: directoryError) { Task { await loadDirectory(reset: false) } }
+                } else if directoryLoading {
+                    ProgressView("载入更多作者…")
+                        .frame(maxWidth: .infinity)
+                } else if directoryHasMore {
+                    Button("载入更多") {
+                        Task { await loadDirectory(reset: false) }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            }
+        }
+    }
+
+    private var directorySectionTitle: String {
+        if !committedQuery.isEmpty {
+            return "“\(committedQuery)”结果（\(directoryTotal) 位）"
+        }
+        let base = selectedSort == .updated ? "最近更新作者" : "热门作者"
+        return directoryTotal > 0 ? "\(base)（\(directoryTotal) 位）" : base
+    }
+
+    @ViewBuilder
+    private var localFavoritesSection: some View {
+        if !store.localFavorites.isEmpty {
+            Section {
+                Picker("筛选平台", selection: $favoriteServiceFilter) {
+                    Text("全部平台").tag("")
+                    ForEach(availableServices, id: \.self) { service in
+                        Text(PawchiveFormatting.serviceTitle(service)).tag(service)
+                    }
+                }
+            }
+        }
+
+        Section {
+            if let error = store.localFavoritesError {
+                RetryView(message: error) { Task { await store.refreshLocalFavorites(api: shelf.api) } }
+            } else if store.localFavoritesLoading && store.localFavorites.isEmpty {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text("读取本地收藏…")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            } else if filteredLocalFavorites.isEmpty {
+                ContentUnavailableView {
+                    Label("暂无本地收藏作者", systemImage: "heart")
+                } description: {
+                    Text("本地收藏保存在 HE Manager 服务器中，无需登录 Pawchive 账号。")
+                } actions: {
+                    Button("去搜索作者") { selectedTab = .search }
+                        .buttonStyle(.borderedProminent)
+                }
+            } else {
+                ForEach(filteredLocalFavorites) { creator in
+                    creatorLinkRow(creator, favoriteMode: .local)
+                }
+            }
+        } header: {
+            Text("HE Manager 本地收藏")
+        } footer: {
+            Text("与 Pawchive 账号收藏独立保存，适合无需登录上游账号时记录常看作者。")
+        }
+    }
+
+    @ViewBuilder
+    private var accountFavoritesSection: some View {
+        Section {
+            if store.accountLoading {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text("检查 Pawchive 账号状态…")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            } else if !store.accountConnected {
+                ContentUnavailableView {
+                    Label("账号未连接", systemImage: "person.crop.circle.badge.xmark")
+                } description: {
+                    Text(store.accountError ?? store.accountFavoritesError ?? "连接 Pawchive 账号后可同步并管理账号收藏作者；本地收藏与作者搜索无需登录。")
+                } actions: {
+                    Button("连接 Pawchive 账号") { showingAccountSheet = true }
+                        .buttonStyle(.borderedProminent)
+                }
+                .accessibilityIdentifier("pawchive-account-unlinked")
+            } else if let error = store.accountFavoritesError, store.accountFavorites.isEmpty {
+                RetryView(message: error) { Task { await store.refreshAccountFavorites(api: shelf.api) } }
+            } else if store.accountFavoritesLoading && store.accountFavorites.isEmpty {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text("同步账号收藏…")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            } else if filteredAccountFavorites.isEmpty {
+                ContentUnavailableView {
+                    Label("账号暂无收藏作者", systemImage: "star")
+                } description: {
+                    Text("在作者主页或搜索列表中可将作者加入 Pawchive 账号收藏。")
+                } actions: {
+                    Button("去搜索作者") { selectedTab = .search }
+                        .buttonStyle(.bordered)
+                }
+            } else {
+                if let error = store.accountFavoritesError {
+                    Label(error, systemImage: "exclamationmark.triangle")
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                }
+                ForEach(filteredAccountFavorites) { creator in
+                    creatorLinkRow(creator, favoriteMode: .account)
+                }
+            }
+        } header: {
+            HStack {
+                Text("Pawchive 账号收藏")
+                Spacer()
+                if store.accountConnected {
+                    Button {
+                        Task { await store.refreshAccountFavorites(api: shelf.api) }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.footnote)
+                            .accessibilityLabel("刷新账号收藏")
+                    }
+                    .disabled(store.accountFavoritesLoading)
+                }
+            }
+        } footer: {
+            if store.accountConnected {
+                Text("此列表实时同步自已连接的 Pawchive 账号，区别于本地收藏。")
+            }
+        }
+    }
+
+    private enum FavoriteToggleMode {
+        case local, account
+    }
+
+    private func creatorLinkRow(_ creator: PawchiveCreator, favoriteMode: FavoriteToggleMode) -> some View {
+        HStack(spacing: 10) {
+            NavigationLink {
+                PawchiveCreatorView(creator: creator, store: store)
+            } label: {
+                PawchiveCreatorRow(
+                    creator: creator,
+                    isLocalFavorite: store.isLocalFavorite(creator),
+                    isAccountFavorite: store.isAccountFavorite(creator)
+                )
+            }
+            .accessibilityIdentifier("pawchive-creator-\(creator.id)")
+
+            if favoriteMode == .local {
+                let isFav = store.isLocalFavorite(creator)
+                let busy = store.busyLocalFavoriteIDs.contains(creator.id)
+                Button {
+                    Task { await store.toggleLocalFavorite(creator, api: shelf.api) }
+                } label: {
+                    if busy {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: isFav ? "heart.fill" : "heart")
+                            .foregroundStyle(isFav ? Color.heAccent : .secondary)
+                    }
+                }
+                .buttonStyle(.borderless)
+                .disabled(busy)
+                .accessibilityLabel(isFav ? "取消本地收藏 \(creator.displayName)" : "本地收藏 \(creator.displayName)")
+            } else {
+                let isFav = store.isAccountFavorite(creator)
+                let busy = store.busyAccountFavoriteIDs.contains(creator.id)
+                Button {
+                    Task {
+                        let ok = await store.toggleAccountFavorite(creator, api: shelf.api)
+                        if !ok { showingAccountSheet = true }
+                    }
+                } label: {
+                    if busy {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: isFav ? "star.fill" : "star")
+                            .foregroundStyle(isFav ? Color.orange : .secondary)
+                    }
+                }
+                .buttonStyle(.borderless)
+                .disabled(busy)
+                .accessibilityLabel(isFav ? "取消账号收藏 \(creator.displayName)" : "账号收藏 \(creator.displayName)")
+            }
+        }
+    }
+
+    private func submitCreatorSearch() {
+        searchFocused = false
+        let trimmed = searchDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let direct = PawchiveFormatting.parseCreatorReference(trimmed) {
+            directCreator = PawchiveCreator(
+                service: direct.service,
+                creatorId: direct.creatorId,
+                creatorName: direct.creatorId,
+                sourceUrl: "https://pawchive.pw/\(direct.service)/user/\(direct.creatorId)"
+            )
+            return
+        }
+        committedQuery = trimmed
+        selectedSort = trimmed.isEmpty ? .popular : .relevance
+        Task { await loadDirectory(reset: true) }
+    }
+
+    @MainActor
+    private func loadDirectory(reset: Bool) async {
+        if !reset && directoryLoading { return }
+        let requestID = UUID()
+        directoryGeneration = requestID
+        let targetPage = reset ? 1 : directoryPage + 1
+        if reset {
+            directoryError = nil
+        }
+        directoryLoading = true
+        defer { if directoryGeneration == requestID { directoryLoading = false } }
+        do {
+            let page = try await shelf.api.pawchiveCreators(
+                query: committedQuery,
+                service: selectedService,
+                sort: selectedSort,
+                page: targetPage
+            )
+            try Task.checkCancellation()
+            guard directoryGeneration == requestID else { return }
+            if reset {
+                directoryItems = page.items
+            } else {
+                var seen = Set(directoryItems.map(\.id))
+                directoryItems += page.items.filter { seen.insert($0.id).inserted }
+            }
+            directoryPage = page.page
+            directoryTotal = page.total
+            directoryHasMore = page.hasMore
+            directoryServices = page.services
+            directoryStale = page.stale
+            directoryPopularityAvailable = page.popularityAvailable
+            directoryError = nil
+            directoryLoadedOnce = true
+        } catch {
+            guard directoryGeneration == requestID, !Task.isCancelled else { return }
+            directoryError = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    private func refreshCurrentTab() async {
+        switch selectedTab {
+        case .search:
+            await loadDirectory(reset: true)
+        case .local:
+            await store.refreshLocalFavorites(api: shelf.api)
+        case .account:
+            await store.refreshAccountStatus(api: shelf.api)
+        }
+    }
+}
+
+private struct PawchiveCreatorRow: View {
+    let creator: PawchiveCreator
+    let isLocalFavorite: Bool
+    let isAccountFavorite: Bool
+
+    var body: some View {
+        HStack(spacing: 12) {
+            PawchiveCreatorAvatar(service: creator.service, creatorId: creator.creatorId, size: 46)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(creator.displayName)
+                    .font(.headline)
+                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    Text(creator.serviceTitle)
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.heAccent.opacity(0.14), in: Capsule())
+                        .foregroundStyle(Color.heAccent)
+                    Text(creator.creatorId)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                HStack(spacing: 8) {
+                    if let count = creator.favoriteCount {
+                        Label("\(count) 收藏", systemImage: "person.2")
+                    }
+                    if let updated = PawchiveFormatting.shortDate(creator.updatedAt) {
+                        Text("更新 \(updated)")
+                    }
+                    if isLocalFavorite {
+                        Text("本地")
+                            .foregroundStyle(Color.heAccent)
+                    }
+                    if isAccountFavorite {
+                        Text("账号")
+                            .foregroundStyle(.orange)
+                    }
+                }
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+struct PawchiveCreatorView: View {
+    let creator: PawchiveCreator
+    @ObservedObject var store: PawchiveStore
+    @EnvironmentObject private var shelf: Shelf
+
+    @State private var resolvedName: String?
+    @State private var searchDraft = ""
+    @State private var tagDraft = ""
+    @State private var appliedQuery = ""
+    @State private var appliedTag = ""
+    @State private var mediaFilter: PawchiveMediaFilter = .all
+    @State private var validationMessage: String?
+
+    @State private var posts: [PawchivePost] = []
+    @State private var nextCursor: String?
+    @State private var hasMore = false
+    @State private var warnings: [String] = []
+    @State private var loading = false
+    @State private var loadingMore = false
+    @State private var loadError: String?
+    @State private var generation = UUID()
+
+    @State private var selecting = false
+    @State private var selectedPostIDs: Set<String> = []
+    @State private var previewSelections: [PawchiveDownloadSelection]?
+    @State private var pendingJobID: String?
+    @State private var submittedJobID: String?
+    @State private var showingAccountSheet = false
+    @FocusState private var fieldFocused: Bool
+
+    private static let maxSelections = 20
+
+    private var activeCreator: PawchiveCreator {
+        if let resolvedName, !resolvedName.isEmpty {
+            return PawchiveCreator(
+                service: creator.service,
+                creatorId: creator.creatorId,
+                creatorName: resolvedName,
+                sourceUrl: creator.sourceUrl,
+                updatedAt: creator.updatedAt,
+                favoriteCount: creator.favoriteCount,
+                createdAt: creator.createdAt
+            )
+        }
+        return creator
+    }
+
+    private var scopeKey: String {
+        "\(creator.id)|\(appliedQuery)|\(appliedTag)|\(mediaFilter.rawValue)"
+    }
+
+    private var selectedPosts: [PawchivePost] {
+        posts.filter { selectedPostIDs.contains($0.id) }
+    }
+
+    var body: some View {
+        List {
+            Section {
+                creatorHeader
+                    .listRowInsets(EdgeInsets())
+            }
+
+            Section {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                    TextField("搜索作者帖子（至少 3 字符）", text: $searchDraft)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .submitLabel(.search)
+                        .focused($fieldFocused)
+                        .onSubmit { applyPostSearch() }
+                    if !searchDraft.isEmpty {
+                        Button {
+                            searchDraft = ""
+                            appliedQuery = ""
+                            validationMessage = nil
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("清除帖子搜索")
+                    }
+                    Button("搜索") { applyPostSearch() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                }
+
+                if let validationMessage {
+                    Text(validationMessage)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+
+                Picker("媒体类型", selection: $mediaFilter) {
+                    ForEach(PawchiveMediaFilter.allCases) { option in
+                        Text(option.label).tag(option)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                if store.capabilities?.supportsCreatorTags == true {
+                    HStack(spacing: 8) {
+                        TextField("按作者标签筛选", text: $tagDraft)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .submitLabel(.done)
+                            .focused($fieldFocused)
+                            .onSubmit { appliedTag = tagDraft.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        if !tagDraft.isEmpty {
+                            Button {
+                                tagDraft = ""
+                                appliedTag = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("清除标签")
+                        }
+                        Button("应用标签") {
+                            fieldFocused = false
+                            appliedTag = tagDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
+            }
+
+            if !warnings.isEmpty {
+                Section {
+                    ForEach(warnings, id: \.self) { warning in
+                        Label(warning, systemImage: "info.circle")
+                            .font(.footnote)
+                            .foregroundStyle(.orange)
+                    }
+                }
+            }
+
+            Section(posts.isEmpty ? "作者作品" : "作者作品（已载入 \(posts.count) 篇）") {
+                if let loadError, posts.isEmpty {
+                    RetryView(message: loadError) { Task { await loadPosts(reset: true) } }
+                } else if loading && posts.isEmpty {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text("正在读取作者作品…")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                } else if posts.isEmpty {
+                    ContentUnavailableView(
+                        "没有符合条件的作品",
+                        systemImage: "photo.on.rectangle.angled",
+                        description: Text("试试调整搜索词、媒体类型或标签条件。")
+                    )
+                } else {
+                    ForEach(posts) { post in
+                        if selecting {
+                            Button {
+                                togglePostSelection(post)
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: selectedPostIDs.contains(post.id) ? "checkmark.circle.fill" : "circle")
+                                        .font(.title3)
+                                        .foregroundStyle(Color.heAccent)
+                                        .accessibilityHidden(true)
+                                    PawchivePostRow(post: post)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(selectedPostIDs.contains(post.id) ? .isSelected : [])
+                            .accessibilityIdentifier("pawchive-post-\(post.id)")
+                        } else {
+                            NavigationLink {
+                                PawchivePostDetailView(post: post, store: store)
+                            } label: {
+                                PawchivePostRow(post: post)
+                            }
+                            .accessibilityIdentifier("pawchive-post-\(post.id)")
+                        }
+                    }
+
+                    if let loadError {
+                        RetryView(message: loadError) { Task { await loadPosts(reset: false) } }
+                    } else if loadingMore {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text("载入更多帖子…")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity)
+                    } else if hasMore, nextCursor != nil {
+                        Button("载入更多") {
+                            Task { await loadPosts(reset: false) }
+                        }
+                        .frame(maxWidth: .infinity)
+                        .accessibilityIdentifier("pawchive-load-more-posts")
+                    }
+                }
+            }
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .navigationTitle(activeCreator.displayName)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if !posts.isEmpty {
+                    Button(selecting ? "完成" : "选择") {
+                        selecting.toggle()
+                        selectedPostIDs.removeAll()
+                    }
+                    .accessibilityIdentifier("pawchive-select-posts")
+                }
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if selecting {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("已选 \(selectedPostIDs.count) / \(Self.maxSelections) 篇帖子")
+                            .font(.subheadline.weight(.semibold))
+                        Text("将在提交前先预览可下载附件数量")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("预览下载") {
+                        let selections = selectedPosts.map {
+                            PawchiveDownloadSelection(
+                                service: $0.service,
+                                creatorId: $0.creatorId,
+                                postId: $0.postId,
+                                attachmentKeys: nil
+                            )
+                        }
+                        previewSelections = selections
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(selectedPostIDs.isEmpty)
+                    .accessibilityIdentifier("pawchive-preview-download")
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(.regularMaterial)
+            }
+        }
+        .sheet(isPresented: Binding(
+            get: { previewSelections != nil },
+            set: { if !$0 { previewSelections = nil } }
+        ), onDismiss: {
+            if let jobID = pendingJobID {
+                pendingJobID = nil
+                submittedJobID = jobID
+            }
+        }) {
+            if let selections = previewSelections {
+                PawchiveDownloadPreviewSheet(
+                    selections: selections,
+                    capabilities: store.capabilities
+                ) { jobID in
+                    selecting = false
+                    selectedPostIDs.removeAll()
+                    pendingJobID = jobID
+                }
+            }
+        }
+        .sheet(isPresented: $showingAccountSheet) {
+            PawchiveAccountSheet(store: store)
+        }
+        .navigationDestination(item: $submittedJobID) { jobID in
+            PawchiveDownloadJobDetailView(jobID: jobID)
+        }
+        .task(id: creator.id) {
+            if creator.creatorName == creator.creatorId {
+                if let profile = try? await shelf.api.pawchiveCreatorProfile(service: creator.service, creatorId: creator.creatorId),
+                   !profile.name.isEmpty {
+                    resolvedName = profile.name
+                }
+            }
+        }
+        .task(id: scopeKey) {
+            await loadPosts(reset: true)
+        }
+        .refreshable {
+            await loadPosts(reset: true)
+        }
+    }
+
+    private var creatorHeader: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ZStack(alignment: .bottomLeading) {
+                PawchiveCreatorBanner(service: creator.service, creatorId: creator.creatorId)
+                    .frame(height: 112)
+                    .clipped()
+                LinearGradient(
+                    colors: [.clear, .black.opacity(0.6)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                HStack(alignment: .bottom, spacing: 12) {
+                    PawchiveCreatorAvatar(service: creator.service, creatorId: creator.creatorId, size: 54)
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(.white.opacity(0.7), lineWidth: 1.5))
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(activeCreator.displayName)
+                            .font(.headline)
+                            .foregroundStyle(.white)
+                            .lineLimit(2)
+                        Text("\(activeCreator.serviceTitle) · \(activeCreator.creatorId)")
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.88))
+                    }
+                    Spacer()
+                }
+                .padding(12)
+            }
+
+            HStack(spacing: 10) {
+                let localFav = store.isLocalFavorite(activeCreator)
+                let localBusy = store.busyLocalFavoriteIDs.contains(activeCreator.id)
+                Button {
+                    Task { await store.toggleLocalFavorite(activeCreator, api: shelf.api) }
+                } label: {
+                    Label(localFav ? "已本地收藏" : "本地收藏", systemImage: localFav ? "heart.fill" : "heart")
+                        .font(.subheadline.weight(.medium))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .tint(localFav ? .heAccent : .secondary)
+                .disabled(localBusy)
+
+                let accountFav = store.isAccountFavorite(activeCreator)
+                let accountBusy = store.busyAccountFavoriteIDs.contains(activeCreator.id)
+                Button {
+                    Task {
+                        let ok = await store.toggleAccountFavorite(activeCreator, api: shelf.api)
+                        if !ok { showingAccountSheet = true }
+                    }
+                } label: {
+                    Label(accountFav ? "已账号收藏" : "账号收藏", systemImage: accountFav ? "star.fill" : "star")
+                        .font(.subheadline.weight(.medium))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .tint(accountFav ? .orange : .secondary)
+                .disabled(accountBusy)
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 12)
+        }
+    }
+
+    private func applyPostSearch() {
+        fieldFocused = false
+        let trimmed = searchDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty && trimmed.count < 3 {
+            validationMessage = "搜索作者作品时，请输入至少 3 个字符。"
+            return
+        }
+        validationMessage = nil
+        appliedQuery = trimmed
+    }
+
+    private func togglePostSelection(_ post: PawchivePost) {
+        if selectedPostIDs.contains(post.id) {
+            selectedPostIDs.remove(post.id)
+        } else if selectedPostIDs.count < Self.maxSelections {
+            selectedPostIDs.insert(post.id)
+        }
+    }
+
+    @MainActor
+    private func loadPosts(reset: Bool) async {
+        if reset {
+            loading = true
+            loadError = nil
+        } else {
+            guard hasMore, let cursor = nextCursor, !cursor.isEmpty, !loadingMore else { return }
+            loadingMore = true
+            loadError = nil
+        }
+        let requestID = UUID()
+        generation = requestID
+        let cursorToSend = reset ? "" : (nextCursor ?? "")
+        defer {
+            if generation == requestID {
+                loading = false
+                loadingMore = false
+            }
+        }
+        do {
+            let page = try await shelf.api.pawchivePosts(
+                query: appliedQuery,
+                service: creator.service,
+                creatorId: creator.creatorId,
+                tag: appliedTag,
+                mediaType: mediaFilter,
+                cursor: cursorToSend
+            )
+            try Task.checkCancellation()
+            guard generation == requestID else { return }
+            if reset {
+                posts = page.items
+                selectedPostIDs.removeAll()
+            } else {
+                var existing = Set(posts.map(\.id))
+                posts += page.items.filter { existing.insert($0.id).inserted }
+            }
+            nextCursor = page.nextCursor
+            hasMore = page.hasMore
+            warnings = page.warnings ?? []
+            loadError = nil
+        } catch {
+            guard generation == requestID, !Task.isCancelled else { return }
+            loadError = error.localizedDescription
+        }
+    }
+}
+
+private struct PawchivePostRow: View {
+    let post: PawchivePost
+
+    var body: some View {
+        HStack(spacing: 12) {
+            PawchiveMediaThumbnail(ref: post.previewRef, placeholderIcon: "photo")
+                .frame(width: 68, height: 54)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 5) {
+                Text(post.displayTitle)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(2)
+                HStack(spacing: 8) {
+                    if let date = PawchiveFormatting.shortDate(post.publishedAt) {
+                        Text(date)
+                    }
+                    Label(post.mediaSummary, systemImage: post.hasNoSupportedMedia ? "nosign" : "paperclip")
+                        .foregroundStyle(post.hasNoSupportedMedia ? .secondary : Color.heAccent)
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, 3)
+    }
+}
+
+struct PawchivePostDetailView: View {
+    let post: PawchivePost
+    @ObservedObject var store: PawchiveStore
+    @EnvironmentObject private var shelf: Shelf
+
+    @State private var detail: PawchivePost?
+    @State private var loading = false
+    @State private var error: String?
+    @State private var selectedAttachmentKeys: Set<String> = []
+    @State private var imagePreviewAttachment: PawchiveAttachment?
+    @State private var videoPreviewAttachment: PawchiveAttachment?
+    @State private var previewSelections: [PawchiveDownloadSelection]?
+    @State private var pendingJobID: String?
+    @State private var submittedJobID: String?
+
+    private var activePost: PawchivePost { detail ?? post }
+    private var attachments: [PawchiveAttachment] { detail?.attachments ?? post.attachments ?? [] }
+    private var playableAttachments: [PawchiveAttachment] { attachments.filter(\.isPlayable) }
+
+    var body: some View {
+        List {
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(activePost.displayTitle)
+                        .font(.title3.bold())
+                        .textSelection(.enabled)
+                    HStack(spacing: 8) {
+                        Text(PawchiveFormatting.serviceTitle(activePost.service))
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Color.heAccent.opacity(0.14), in: Capsule())
+                            .foregroundStyle(Color.heAccent)
+                        Text(activePost.creatorName)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    if let published = PawchiveFormatting.shortDate(activePost.publishedAt) {
+                        Label("发布于 \(published)", systemImage: "calendar")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    if let text = PawchiveFormatting.plainText(from: activePost.content) {
+                        Text(text)
+                            .font(.body)
+                            .padding(.top, 4)
+                            .textSelection(.enabled)
+                    }
+                    if let tags = activePost.tags, !tags.isEmpty {
+                        Text(tags.map { "#\($0)" }.joined(separator: "  "))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .padding(.top, 2)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+
+            Section {
+                if loading && attachments.isEmpty {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text("正在读取帖子附件…")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                } else if let error, attachments.isEmpty {
+                    RetryView(message: error) { Task { await loadDetail() } }
+                } else if attachments.isEmpty {
+                    ContentUnavailableView(
+                        "此帖子暂无附件",
+                        systemImage: "photo.on.rectangle.angled",
+                        description: Text("没有可预览或可下载的图片与视频附件。")
+                    )
+                } else {
+                    ForEach(attachments) { attachment in
+                        attachmentRow(attachment)
+                    }
+                }
+            } header: {
+                HStack {
+                    Text("附件（\(attachments.count)）")
+                    Spacer()
+                    if !playableAttachments.isEmpty {
+                        Button(selectedAttachmentKeys.count == playableAttachments.count ? "取消全选" : "全选可下载") {
+                            if selectedAttachmentKeys.count == playableAttachments.count {
+                                selectedAttachmentKeys.removeAll()
+                            } else {
+                                selectedAttachmentKeys = Set(playableAttachments.map(\.attachmentKey))
+                            }
+                        }
+                        .font(.caption)
+                    }
+                }
+            }
+        }
+        .navigationTitle("帖子详情")
+        .navigationBarTitleDisplayMode(.inline)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                Divider()
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        if !selectedAttachmentKeys.isEmpty {
+                            Text("已选 \(selectedAttachmentKeys.count) 个附件")
+                                .font(.subheadline.weight(.semibold))
+                        } else {
+                            Text("整篇帖子（\(playableAttachments.count) 个可下载）")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        Text(playableAttachments.isEmpty ? "没有受支持的图片或视频" : "点击预览后提交服务器下载")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button(selectedAttachmentKeys.isEmpty ? "预览下载整篇" : "预览下载选中") {
+                        let keys = selectedAttachmentKeys.isEmpty ? nil : attachments
+                            .map(\.attachmentKey)
+                            .filter { selectedAttachmentKeys.contains($0) }
+                        previewSelections = [
+                            PawchiveDownloadSelection(
+                                service: activePost.service,
+                                creatorId: activePost.creatorId,
+                                postId: activePost.postId,
+                                attachmentKeys: keys
+                            )
+                        ]
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(loading && detail == nil)
+                    .accessibilityIdentifier("pawchive-preview-download")
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(.regularMaterial)
+            }
+        }
+        .fullScreenCover(item: $imagePreviewAttachment) { attachment in
+            PawchiveImagePreviewSheet(attachment: attachment, postTitle: activePost.displayTitle)
+        }
+        .fullScreenCover(item: $videoPreviewAttachment) { attachment in
+            PawchiveVideoPreviewSheet(attachment: attachment, postTitle: activePost.displayTitle)
+        }
+        .sheet(isPresented: Binding(
+            get: { previewSelections != nil },
+            set: { if !$0 { previewSelections = nil } }
+        ), onDismiss: {
+            if let jobID = pendingJobID {
+                pendingJobID = nil
+                submittedJobID = jobID
+            }
+        }) {
+            if let selections = previewSelections {
+                PawchiveDownloadPreviewSheet(
+                    selections: selections,
+                    capabilities: store.capabilities
+                ) { jobID in
+                    pendingJobID = jobID
+                }
+            }
+        }
+        .navigationDestination(item: $submittedJobID) { jobID in
+            PawchiveDownloadJobDetailView(jobID: jobID)
+        }
+        .task(id: post.id) {
+            await loadDetail()
+        }
+        .refreshable {
+            await loadDetail()
+        }
+    }
+
+    private func attachmentRow(_ attachment: PawchiveAttachment) -> some View {
+        HStack(spacing: 12) {
+            Button {
+                openPreview(for: attachment)
+            } label: {
+                HStack(spacing: 12) {
+                    ZStack {
+                        PawchiveMediaThumbnail(
+                            ref: attachment.previewRef ?? (attachment.isImage ? attachment.streamRef : nil),
+                            placeholderIcon: attachment.typeIcon
+                        )
+                        if attachment.isVideo {
+                            Image(systemName: "play.circle.fill")
+                                .font(.title2)
+                                .foregroundStyle(.white)
+                                .shadow(radius: 3)
+                        }
+                    }
+                    .frame(width: 64, height: 64)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(attachment.filename)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.primary)
+                            .lineLimit(2)
+                        HStack(spacing: 6) {
+                            Label(attachment.typeLabel, systemImage: attachment.typeIcon)
+                                .font(.caption)
+                                .foregroundStyle(attachment.isPlayable ? Color.heAccent : .secondary)
+                            if attachment.isPlayable {
+                                Text(attachment.isVideo ? "点击播放" : "点击放大")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Text("暂不支持下载")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+            .buttonStyle(.plain)
+            .disabled(!attachment.isPlayable)
+
+            if attachment.isPlayable {
+                let checked = selectedAttachmentKeys.contains(attachment.attachmentKey)
+                Button {
+                    if checked { selectedAttachmentKeys.remove(attachment.attachmentKey) }
+                    else { selectedAttachmentKeys.insert(attachment.attachmentKey) }
+                } label: {
+                    Image(systemName: checked ? "checkmark.circle.fill" : "circle")
+                        .font(.title3)
+                        .foregroundStyle(checked ? Color.heAccent : .secondary)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(checked ? "取消选择附件 \(attachment.filename)" : "选择附件 \(attachment.filename)")
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func openPreview(for attachment: PawchiveAttachment) {
+        guard attachment.isPlayable else { return }
+        if attachment.isImage {
+            imagePreviewAttachment = attachment
+        } else if attachment.isVideo {
+            videoPreviewAttachment = attachment
+        }
+    }
+
+    @MainActor
+    private func loadDetail() async {
+        loading = true
+        error = nil
+        defer { loading = false }
+        do {
+            let loaded = try await shelf.api.pawchivePostDetail(
+                service: post.service,
+                creatorId: post.creatorId,
+                postId: post.postId
+            )
+            try Task.checkCancellation()
+            detail = loaded
+        } catch {
+            if !Task.isCancelled {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+}
+
+struct PawchiveDownloadPreviewSheet: View {
+    let selections: [PawchiveDownloadSelection]
+    let capabilities: PawchiveCapabilities?
+    let onSubmitted: (String) -> Void
+
+    @EnvironmentObject private var shelf: Shelf
+    @Environment(\.dismiss) private var dismiss
+    @State private var preview: PawchiveDownloadPreview?
+    @State private var loadingPreview = true
+    @State private var previewError: String?
+    @State private var submitting = false
+    @State private var submitError: String?
+    @State private var statusNote: String?
+
+    private var downloadDirectoryLabel: String {
+        if let dir = preview?.downloadRootPath, !dir.isEmpty { return dir }
+        if let dir = capabilities?.downloadRootPath, !dir.isEmpty { return dir }
+        return "服务端默认目录（HE_PAWCHIVE_DOWNLOAD_ROOT）"
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if loadingPreview {
+                    Section {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text("正在核对可下载附件…")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                } else if let previewError {
+                    Section {
+                        RetryView(message: previewError) { Task { await fetchPreview() } }
+                    }
+                } else if let preview {
+                    Section("下载预览") {
+                        LabeledContent("已选帖子", value: "\(preview.selectedPosts) 篇")
+                        LabeledContent("受支持附件", value: "\(preview.supported) 个")
+                        LabeledContent("本次待下载", value: "\(preview.pendingCount) 个")
+                        LabeledContent("已入库 / 跳过", value: "\(preview.alreadyDownloaded) 个")
+                        if preview.unsupported > 0 {
+                            LabeledContent("不支持的格式", value: "\(preview.unsupported) 个")
+                        }
+                        if preview.unknownSize > 0 {
+                            Text("其中 \(preview.unknownSize) 个附件在提交前文件大小未知，下载时由服务端校验容量。")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    Section("服务器下载目录") {
+                        Text(downloadDirectoryLabel)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
+
+                    if preview.supported == 0 {
+                        Section {
+                            Label("所选内容没有受支持的图片或视频附件，无法提交下载。", systemImage: "exclamationmark.triangle")
+                                .font(.footnote)
+                                .foregroundStyle(.orange)
+                        }
+                    } else if preview.pendingCount == 0 {
+                        Section {
+                            Label("所选附件已全部入库，无需重复下载。", systemImage: "checkmark.circle")
+                                .font(.footnote)
+                                .foregroundStyle(.green)
+                        }
+                    }
+
+                    if let statusNote {
+                        Section {
+                            Text(statusNote)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    if let submitError {
+                        Section {
+                            Text(submitError)
+                                .font(.footnote)
+                                .foregroundStyle(.red)
+                        }
+                    }
+
+                    Section {
+                        Button {
+                            Task { await submitDownload() }
+                        } label: {
+                            HStack {
+                                Spacer()
+                                if submitting {
+                                    ProgressView()
+                                    Text("正在提交…")
+                                } else {
+                                    Text("确认提交下载")
+                                        .fontWeight(.semibold)
+                                }
+                                Spacer()
+                            }
+                        }
+                        .disabled(submitting || !preview.hasDownloadableAttachments)
+                        .accessibilityIdentifier("pawchive-submit-download")
+                    }
+                }
+            }
+            .navigationTitle("预览下载")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                        .disabled(submitting)
+                }
+            }
+        }
+        .interactiveDismissDisabled(submitting)
+        .task {
+            await fetchPreview()
+        }
+    }
+
+    @MainActor
+    private func fetchPreview() async {
+        loadingPreview = true
+        previewError = nil
+        submitError = nil
+        statusNote = nil
+        defer { loadingPreview = false }
+        do {
+            preview = try await shelf.api.pawchivePreviewDownload(selections)
+        } catch {
+            if !Task.isCancelled {
+                previewError = error.localizedDescription
+            }
+        }
+    }
+
+    @MainActor
+    private func submitDownload() async {
+        guard !submitting else { return }
+        submitting = true
+        submitError = nil
+        statusNote = nil
+        defer { submitting = false }
+        do {
+            let reply = try await shelf.api.pawchiveCreateDownload(selections)
+            if let jobID = reply.jobId, !jobID.isEmpty {
+                dismiss()
+                onSubmitted(jobID)
+            } else if reply.status == "already_downloaded" {
+                statusNote = "所选附件已全部入库。"
+            } else if reply.status == "already_queued" {
+                statusNote = "所选附件已在下载队列中。"
+            } else {
+                statusNote = "已处理（排队 \(reply.queued) 个附件）。"
+            }
+        } catch {
+            submitError = error.localizedDescription
+        }
+    }
+}
+
+private struct PawchiveAccountSheet: View {
+    @ObservedObject var store: PawchiveStore
+    @EnvironmentObject private var shelf: Shelf
+    @Environment(\.dismiss) private var dismiss
+    @State private var username = ""
+    @State private var password = ""
+    @State private var busy = false
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if store.accountConnected {
+                    Section("Pawchive 账号") {
+                        Label("已连接 Pawchive 账号", systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                        Text("账号会话保存在服务端数据库中，可同步并管理 Pawchive 账号收藏。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    if let error {
+                        Section { Text(error).foregroundStyle(.red).font(.footnote) }
+                    }
+                    Section {
+                        Button("退出 Pawchive 账号", role: .destructive) {
+                            Task { await logout() }
+                        }
+                        .disabled(busy)
+                    }
+                } else {
+                    Section {
+                        TextField("Pawchive 用户名", text: $username)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .textContentType(.username)
+                        SecureField("Pawchive 密码", text: $password)
+                            .textContentType(.password)
+                    } header: {
+                        Text("登录 Pawchive 账号")
+                    } footer: {
+                        Text("HE Manager 只在服务器数据库保存 Pawchive 会话，不保存明文密码。发现作者与本地收藏无需登录。")
+                    }
+                    if let error {
+                        Section { Text(error).foregroundStyle(.red).font(.footnote) }
+                    }
+                    Section {
+                        Button {
+                            Task { await login() }
+                        } label: {
+                            HStack {
+                                Spacer()
+                                if busy {
+                                    ProgressView()
+                                    Text("正在连接…")
+                                } else {
+                                    Text("连接账号")
+                                        .fontWeight(.semibold)
+                                }
+                                Spacer()
+                            }
+                        }
+                        .disabled(busy || username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty)
+                    }
+                }
+            }
+            .navigationTitle("Pawchive 账号")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                        .disabled(busy)
+                }
+            }
+        }
+        .interactiveDismissDisabled(busy)
+    }
+
+    @MainActor
+    private func login() async {
+        busy = true
+        error = nil
+        defer { busy = false }
+        do {
+            try await store.loginAccount(
+                username: username.trimmingCharacters(in: .whitespacesAndNewlines),
+                password: password,
+                api: shelf.api
+            )
+            password = ""
+            dismiss()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    private func logout() async {
+        busy = true
+        error = nil
+        defer { busy = false }
+        do {
+            try await store.logoutAccount(api: shelf.api)
+            dismiss()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+private struct PawchiveCreatorAvatar: View {
+    let service: String
+    let creatorId: String
+    let size: CGFloat
+    @EnvironmentObject private var shelf: Shelf
+    @State private var image: UIImage?
+
+    var body: some View {
+        ZStack {
+            Color.heAccent.opacity(0.14)
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Image(systemName: "person.fill")
+                    .foregroundStyle(Color.heAccent.opacity(0.75))
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .accessibilityHidden(true)
+        .task(id: "icon/\(service)/\(creatorId)") {
+            let key = "pawchive-icon/\(service)/\(creatorId)" as NSString
+            if let cached = shelf.covers.object(forKey: key) {
+                image = cached
+                return
+            }
+            image = nil
+            guard let bytes = try? await shelf.api.pawchiveCreatorImageData(kind: "icons", service: service, creatorId: creatorId),
+                  let decoded = try? await decodedImage(bytes, maxPixels: 180),
+                  !Task.isCancelled else { return }
+            shelf.covers.setObject(decoded, forKey: key, cost: Int(decoded.size.width * decoded.size.height) * 4)
+            image = decoded
+        }
+    }
+}
+
+private struct PawchiveCreatorBanner: View {
+    let service: String
+    let creatorId: String
+    @EnvironmentObject private var shelf: Shelf
+    @State private var image: UIImage?
+
+    var body: some View {
+        ZStack {
+            LinearGradient(
+                colors: [MediaKind.image.ink.opacity(0.85), Color.heAccent.opacity(0.85)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            if let image {
+                GeometryReader { proxy in
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: proxy.size.width, height: proxy.size.height)
+                        .clipped()
+                }
+            }
+        }
+        .accessibilityHidden(true)
+        .task(id: "banner/\(service)/\(creatorId)") {
+            let key = "pawchive-banner/\(service)/\(creatorId)" as NSString
+            if let cached = shelf.covers.object(forKey: key) {
+                image = cached
+                return
+            }
+            image = nil
+            guard let bytes = try? await shelf.api.pawchiveCreatorImageData(kind: "banners", service: service, creatorId: creatorId),
+                  let decoded = try? await decodedImage(bytes, maxPixels: 640),
+                  !Task.isCancelled else { return }
+            shelf.covers.setObject(decoded, forKey: key, cost: Int(decoded.size.width * decoded.size.height) * 4)
+            image = decoded
+        }
+    }
+}
+
+private struct PawchiveMediaThumbnail: View {
+    let ref: String?
+    let placeholderIcon: String
+    @EnvironmentObject private var shelf: Shelf
+    @State private var image: UIImage?
+
+    var body: some View {
+        ZStack {
+            Color.heAccent.opacity(0.12)
+            if let image {
+                GeometryReader { proxy in
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: proxy.size.width, height: proxy.size.height)
+                        .clipped()
+                }
+            } else {
+                Image(systemName: placeholderIcon)
+                    .foregroundStyle(Color.heAccent.opacity(0.75))
+            }
+        }
+        .task(id: ref ?? "") {
+            guard let ref, !ref.isEmpty else {
+                image = nil
+                return
+            }
+            let key = "pawchive-thumb/\(ref)" as NSString
+            if let cached = shelf.covers.object(forKey: key) {
+                image = cached
+                return
+            }
+            image = nil
+            guard let bytes = try? await shelf.api.pawchiveMediaData(ref: ref),
+                  let decoded = try? await decodedImage(bytes, maxPixels: 320),
+                  !Task.isCancelled else { return }
+            shelf.covers.setObject(decoded, forKey: key, cost: Int(decoded.size.width * decoded.size.height) * 4)
+            image = decoded
+        }
+    }
+}
+
+private struct PawchiveImagePreviewSheet: View {
+    let attachment: PawchiveAttachment
+    let postTitle: String
+    @EnvironmentObject private var shelf: Shelf
+    @Environment(\.dismiss) private var dismiss
+    @State private var image: UIImage?
+    @State private var error: String?
+    @State private var retryTick = 0
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                Color.black.ignoresSafeArea()
+                if let image {
+                    PawchiveZoomImageCanvas(image: image)
+                        .ignoresSafeArea(edges: .bottom)
+                } else if let error {
+                    RetryView(message: error) { retryTick += 1 }
+                        .preferredColorScheme(.dark)
+                } else {
+                    ProgressView("加载原图…")
+                        .tint(.white)
+                        .foregroundStyle(.white)
+                }
+            }
+            .navigationTitle(attachment.filename.isEmpty ? postTitle : attachment.filename)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarColorScheme(.dark, for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+        .task(id: retryTick) {
+            await loadImage()
+        }
+    }
+
+    @MainActor
+    private func loadImage() async {
+        guard let ref = attachment.streamRef ?? attachment.previewRef else {
+            error = "媒体引用不可用。"
+            return
+        }
+        image = nil
+        error = nil
+        do {
+            let bytes = try await shelf.api.pawchiveMediaData(ref: ref)
+            let decoded = try await decodedImage(bytes, maxPixels: 4096)
+            try Task.checkCancellation()
+            image = decoded
+        } catch {
+            if !Task.isCancelled {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+}
+
+private struct PawchiveZoomImageCanvas: UIViewRepresentable {
+    let image: UIImage
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> UIScrollView {
+        let scroll = UIScrollView()
+        scroll.minimumZoomScale = 1
+        scroll.maximumZoomScale = 5
+        scroll.bouncesZoom = false
+        scroll.backgroundColor = .black
+        scroll.delegate = context.coordinator
+
+        let imageView = context.coordinator.imageView
+        imageView.image = image
+        imageView.contentMode = .scaleAspectFit
+        imageView.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(imageView)
+
+        NSLayoutConstraint.activate([
+            imageView.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
+            imageView.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor),
+            imageView.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+            imageView.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+            imageView.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+            imageView.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor)
+        ])
+        return scroll
+    }
+
+    func updateUIView(_ scroll: UIScrollView, context: Context) {
+        context.coordinator.imageView.image = image
+    }
+
+    final class Coordinator: NSObject, UIScrollViewDelegate {
+        let imageView = UIImageView()
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
+    }
+}
+
+private struct PawchiveVideoPreviewSheet: View {
+    let attachment: PawchiveAttachment
+    let postTitle: String
+    @EnvironmentObject private var shelf: Shelf
+    @Environment(\.dismiss) private var dismiss
+    @State private var player: AVPlayer?
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                Color.black.ignoresSafeArea()
+                if let error {
+                    VStack(spacing: 12) {
+                        Text(error)
+                            .font(.callout)
+                            .foregroundStyle(.white.opacity(0.85))
+                            .multilineTextAlignment(.center)
+                        Button("关闭") { dismiss() }
+                            .buttonStyle(.borderedProminent)
+                    }
+                    .padding()
+                } else if let player {
+                    VideoPlayer(player: player)
+                        .ignoresSafeArea(edges: .bottom)
+                } else {
+                    ProgressView("准备视频播放…")
+                        .tint(.white)
+                        .foregroundStyle(.white)
+                }
+            }
+            .navigationTitle(attachment.filename.isEmpty ? postTitle : attachment.filename)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarColorScheme(.dark, for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+        .onAppear { startPlayback() }
+        .onDisappear { stopPlayback() }
+    }
+
+    private func startPlayback() {
+        guard let ref = attachment.streamRef else {
+            error = "视频播放引用不可用。"
+            return
+        }
+        let url = shelf.api.pawchiveMediaPlaybackURL(ref: ref)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let session = AVAudioSession.sharedInstance()
+            try? session.setCategory(.playback, mode: .moviePlayback)
+            try? session.setActive(true)
+        }
+        let newPlayer = AVPlayer(url: url)
+        player = newPlayer
+        newPlayer.play()
+    }
+
+    private func stopPlayback() {
+        player?.pause()
+        player?.replaceCurrentItem(with: nil)
+        player = nil
+    }
+}
