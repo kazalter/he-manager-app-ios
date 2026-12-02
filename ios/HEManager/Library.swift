@@ -13,8 +13,8 @@ final class Shelf: ObservableObject {
     private var positions: [Int: Task<Void, Never>] = [:]
     private var generations: [Int: UUID] = [:]
 
-    init(session: LoginSession) {
-        api = API(base: session.base, identity: session)
+    init(api: API) {
+        self.api = api
         covers.totalCostLimit = 48 * 1024 * 1024
     }
 
@@ -70,9 +70,12 @@ func decodedImage(_ data: Data, maxPixels: Int) async throws -> UIImage {
 struct LibraryRoot: View {
     let session: LoginSession
     @StateObject private var shelf: Shelf
+    @StateObject private var downloads: FavoriteDownloads
     init(session: LoginSession) {
         self.session = session
-        _shelf = StateObject(wrappedValue: Shelf(session: session))
+        let api = API(base: session.base, identity: session)
+        _shelf = StateObject(wrappedValue: Shelf(api: api))
+        _downloads = StateObject(wrappedValue: FavoriteDownloads(api: api))
     }
     var body: some View {
         TabView {
@@ -82,6 +85,8 @@ struct LibraryRoot: View {
             MoreView(session: session).tabItem { Label("更多", systemImage: "ellipsis.circle") }
         }
         .environmentObject(shelf)
+        .environmentObject(downloads)
+        .onChange(of: downloads.libraryRevision) { _, _ in shelf.revision += 1 }
         .alert("同步提示", isPresented: Binding(get: { shelf.syncError != nil }, set: { if !$0 { shelf.syncError = nil } })) {
             Button("好") { shelf.syncError = nil }
         } message: { Text(shelf.syncError ?? "") }
@@ -241,18 +246,22 @@ struct BrowseView: View {
             }.background(Color(.systemGroupedBackground))
             .navigationTitle(heading).navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .principal) {
-                    HStack(spacing: 7) {
-                        Image("Brand").resizable().frame(width: 24, height: 24).clipShape(RoundedRectangle(cornerRadius: 6)).accessibilityHidden(true)
-                        Text(heading).font(.headline)
+                if favorites {
+                    ToolbarItem(placement: .principal) {
+                        HStack(spacing: 7) {
+                            Image("Brand").resizable().frame(width: 24, height: 24).clipShape(RoundedRectangle(cornerRadius: 6)).accessibilityHidden(true)
+                            Text(heading).font(.headline)
+                        }
                     }
                 }
             }
+            .toolbar(favorites ? .visible : .hidden, for: .navigationBar)
             .safeAreaInset(edge: .top, spacing: 0) {
                 HStack(spacing: 9) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                     TextField("搜索标题、作者或标签", text: $filter.search)
                         .textInputAutocapitalization(.never).autocorrectionDisabled().submitLabel(.search)
+                        .accessibilityIdentifier("library-search")
                     if !filter.search.isEmpty {
                         Button { filter.search = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }.accessibilityLabel("清除搜索")
                     }
@@ -262,7 +271,10 @@ struct BrowseView: View {
             }.scrollDismissesKeyboard(.interactively)
             .sheet(isPresented: $filterSheet) { FilterSheet(selection: filter) { filter = $0 } }
             .refreshable { historyRevision += 1; await load(reset: true) }
-            .navigationDestination(for: Int.self) { id in MediaDetail(id: id, neighbors: items) }
+            .navigationDestination(for: Int.self) { id in
+                MediaDetail(id: id, neighbors: items)
+                    .toolbar(.visible, for: .navigationBar)
+            }
             .task(id: filter) { if loadedFilter != filter { await load(reset: true, debounce: !filter.search.isEmpty) } }
             .task(id: historyRevision) {
                 guard !favorites else { return }

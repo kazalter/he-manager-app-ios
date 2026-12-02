@@ -22,7 +22,9 @@ struct MoreView: View {
                     NavigationLink { CreatorsView() } label: { Label("创作者", systemImage: "person.2") }
                     NavigationLink { StatsView() } label: { Label("数据看板", systemImage: "chart.bar.xaxis") }
                     tool("标签管理", "tag", "/tags")
-                    tool("下载任务", "arrow.down.circle", "/downloads")
+                    if session.account.isAdmin {
+                        NavigationLink { DownloadCenterView() } label: { Label("下载任务", systemImage: "arrow.down.circle") }
+                    }
                 }
                 Section("图鉴") {
                     tool("角色鉴赏", "figure.dance", "/bd2-spine")

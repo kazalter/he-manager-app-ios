@@ -2,8 +2,10 @@ import Foundation
 import Security
 
 struct Account: Codable {
+    let id: Int?
     let username: String
     let isAdmin: Bool
+    let createdAt: String?
 }
 
 struct LoginReply: Decodable {
@@ -59,8 +61,12 @@ extension Int {
 
 struct ServerError: LocalizedError {
     let message: String
+    let status: Int?
     var errorDescription: String? { message }
-    init(_ message: String) { self.message = message }
+    init(_ message: String, status: Int? = nil) {
+        self.message = message
+        self.status = status
+    }
 }
 
 struct LoginSession: Codable {
@@ -145,8 +151,10 @@ struct API {
         url(path, identity.map { [URLQueryItem(name: "token", value: $0.token)] } ?? [])
     }
 
-    func data(_ path: String, query: [URLQueryItem] = [], method: String = "GET", body: [String: Any]? = nil) async throws -> (Data, HTTPURLResponse) {
+    func data(_ path: String, query: [URLQueryItem] = [], method: String = "GET", body: [String: Any]? = nil,
+              timeout: TimeInterval = 20) async throws -> (Data, HTTPURLResponse) {
         var request = URLRequest(url: url(path, query))
+        request.timeoutInterval = timeout
         request.httpMethod = method
         if let identity { request.setValue("Bearer " + identity.token, forHTTPHeaderField: "Authorization") }
         if let body {
@@ -156,12 +164,16 @@ struct API {
         let (bytes, response) = try await Self.transport.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw ServerError("服务器响应无效。") }
         guard (200..<300).contains(http.statusCode) else {
-            if http.statusCode == 401, let identity {
+            let detail = (try? JSONSerialization.jsonObject(with: bytes) as? [String: Any])?["detail"]
+            let message = detail as? String ?? (detail as? [String: Any])?["message"] as? String
+            // This endpoint also reports invalid upstream credentials as HTTP 401.
+            let upstreamLogin = path == "external/asmr/sync" && message?.hasPrefix("asmr.one 登录失败") == true
+            if http.statusCode == 401, let identity, !upstreamLogin {
                 await MainActor.run { NotificationCenter.default.post(name: Self.expired, object: identity.id) }
-                throw ServerError("登录已过期，请重新登录。")
+                throw ServerError("登录已过期，请重新登录。", status: 401)
             }
-            let detail = (try? JSONSerialization.jsonObject(with: bytes) as? [String: Any])?["detail"] as? String
-            throw ServerError(detail ?? "服务器返回 HTTP \(http.statusCode)。")
+            let fallback = http.statusCode == 403 ? "当前账号没有权限。" : "服务器返回 HTTP \(http.statusCode)。"
+            throw ServerError(message ?? fallback, status: http.statusCode)
         }
         return (bytes, http)
     }
