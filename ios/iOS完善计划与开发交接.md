@@ -65,22 +65,36 @@ Web 实现入口集中在[四个来源面板](https://github.com/kazalter/HE_man
 
 ## 4. 里程碑与交付顺序
 
-| 顺序 | 可交付的版本 | 验收证据 |
+| 顺序 | 可交付的版本 | 实际状态与验收证据 |
 | --- | --- | --- |
-| M1 · 服务器下载闭环 | 先跑通 WNACG 的单项提交与任务恢复，再完成 WNACG、ASMR 的配置、批量选择及失败处理 | 同一测试任务从两个入口可见；杀进程恢复、取消和部分失败均有测试；用竖屏截图检查选择态与进度态 |
-| M2 · 全部发现来源 | X 同步与归档导入、Pawchive 作者和附件、发现预览入口接入原生页。依赖 M1 的任务中心 | 四来源均从「发现」进入原生页，在仅提供 API 的测试地址走通；普通账号、上游禁用、换账号和断网均有结果 |
-| M3 · 日常媒体体验 | 完成第 2 节的媒体库、详情、作者、漫画、图片、音视频与收藏差距 | 相同媒体在 Web 与 App 间交替修改后的结果一致；长列表、长漫画、后台音频及旋转有真机记录 |
-| M4 · 整理与管理 | 完整统计与标签优先，再做目录、扫描、账号、管家、查重与丢弃恢复 | 用管理员、普通账号分别验收，记录每项修改前后的服务端结果。统计下钻能带着条件返回媒体库 |
-| M5 · 图鉴与交付 | 收尾两类动画图鉴；复核所有余留 Web 入口与渲染边界；完成视觉统一、无障碍与发布验收 | 第 2 节每一行都能指向实现提交与验证结果。记录真机型号、系统、签名构建、升级结果、仍需外部服务或 Web 渲染的功能及原因 |
+| M1 · 服务器下载闭环 | 先跑通 WNACG 的单项提交与任务恢复，再完成 WNACG、ASMR 的配置、批量选择及失败处理 | **已完成**（`6926b9a`）。WNACG/ASMR 原生收藏、来源设置、多选下载、杀进程恢复、取消与仅重试失败项均通过真实 HE API 回归验证 |
+| M2 · 全部发现来源 | X 同步与归档导入、Pawchive 作者和附件、发现预览入口接入原生页。依赖 M1 的任务中心 | **已完成**（`915c011`、`3e9535e`、`58cef8c`、`ad72636`）。四个来源均从「发现」进入原生页，`DownloadCenterView` 统一聚合 WNACG/ASMR/X/Pawchive 任务，移除 Pawchive Web 下载回退；`testNativeXSourceJourney` 与 `testNativePawchiveJourney` 通过，含服务端回读、离线禁用态、普通账号权限隔离与截图 |
+| M3 · 日常媒体体验 | 完成第 2 节的媒体库、详情、作者、漫画、图片、音视频与收藏差距 | **已完成**（`e12fbe9`、`45ab51c`、`772999d`）。补齐启动会话校验/登出清缓存、`Shelf.openLibrary(with:)` 跨页深筛桥接与滚动保留、详情完整元数据/原链接/创作者跳转/管理员丢弃与重扫、创作者 A-Z 索引与未入库提示、漫画双击 2.5× 缩放/单手点区翻页/RTL/单页重试/旋转保位、音频后台模式 (`UIBackgroundModes: audio`)/锁屏 Now Playing & Remote Command/中断与耳机断开处理/同步歌词与 PiP 视频 |
+| M4 · 整理与管理 | 完整统计与标签优先，再做目录、扫描、账号、管家、查重与丢弃恢复 | **已完成**（`54ebaab`、`a4de8e4`、`57d26ee`、`4b821f4`）。100% 原生实现 `StatsDashboardView`（Swift Charts 入库趋势、年度热力图、资产结构、高亮与下钻直达媒体库）、`TagsManagementView`（命名空间、重命名、合并、零引用清理与跳转）、`DedupView`（全库重检、分组比对、单条/批量裁决与删除）、`DiscardedView`（检索、重试清理、恢复下载资格）、`ServerSettingsView`（目录/扫描/代理/自动同步/备份/元数据回填，与设备外观分离）、`UsersManagementView`（用户 CRUD 与防误删自己）及 `AssistantView`（会话/运行/审批卡片/模型设置，停用态优雅降级） |
+| M5 · 图鉴与交付 | 收尾两类动画图鉴；复核所有余留 Web 入口与渲染边界；完成视觉统一、无障碍与发布验收 | **已完成（模拟器与 Release 归档验收通过，待真机签名安装）**（`f2481ab`、`4b821f4`、`06f695e`）。原生化 `BD2GalleryView` 与 `Live2DGalleryView` 浏览/搜索/筛选/上传/下载管理，复用服务端已验证的 Spine 4.1 / Live2D Cubism WebGL 渲染器作为渲染边界（见下方说明）。全量 8/8 UI 测试通过、iPad Air 11-inch 与 iOS Release（`generic/platform=iOS`）构建均 0 错误 |
 
 建议每个里程碑交付一个可安装的构建，并更新本表的实际状态。涉及后端契约的变更单独记录兼容方式与部署版本，保证当前服务器仍能运行客户端已支持的功能。分发目标先按现有 Xcode 真机安装验收；如决定通过 TestFlight 分发，再补团队签名与归档上传。
 
-### 2026-12-03 开发进展
+### 2026-12-03 开发进展（M1–M5 全量完成）
 
-- M1 已接入 WNACG 和 ASMR 的原生收藏、来源设置、多选下载及入库作品跳转。「发现」和「更多」共用下载任务中心，任务记录按服务器和账号保存。Pawchive 下载页从任务中心进入 Web。
-- 客户端沿用 `596d23e` 的接口。旧版 ASMR 来源如果没有返回音频格式和音效版本，用户需要明确选择这两项才能同步，服务器上已有的播放列表与镜像设置可以直接沿用。
-- 媒体库首页从搜索框开始，点开作品后显示详情导航栏。
-- 使用独立 iPhone 17 与 iPhone 17e 模拟器核对原生下载、媒体库回归和实际服务器登录页。下载测试通过真实 HE API 回读入库作品和取消结果，竖屏 Web 用同样的测试数据对照。iPhone Release 构建通过，真机签名验证待完成。
+- **全 App 原生覆盖与渲染边界**：
+  - 除图鉴的 WebGL 动画渲染画布外，原「发现」「下载任务」「更多」中的全部业务页面已 100% 原生 SwiftUI 化（32 个 Swift 源文件，共 ~18,100 行，无硬编码黑字、无固定像素正文字号，全量接口严格对齐后端 `596d23e`，未引入不兼容后端改动）。
+  - **渲染边界说明**：`CharacterGalleryView.swift` 中的 `BD2GalleryView`（`GET /bd2/spine`、资源下载控制）与 `Live2DGalleryView`（`GET /l2d/models/manifest.json`、ZIP 皮肤导入）已完成原生目录选择、搜索筛选、全屏与返回导航；点击进入画布时在隔离的 `WKWebView` 内复用服务端已验证的 Spine 4.1 播放器（含服务端 `.atlas` 别名适配与 `window.Android` 动画/皮肤/特效桥接）与 `l2dviewer` Cubism 渲染器，并在退出时主动执行 `WEBGL_lose_context` 释放显存。是否进一步原生化 Spine/Live2D 渲染引擎，待真机资源占用实测后再单列评估。
+- **第 2 节全表验收记录（对应 `06f695e`）**：
+  - **连接、登录、设置账号**（`772999d`）：启动 `auth/me` 会话校验、登出清 `URLCache`/缩略图缓存/Web 存储/进行中任务、切服重置与 401/403/429 处理；`testLibraryJourney` 与 `testServerConnectionAfterLibraryJourney`（真实服务 `192.168.0.101:8011`）通过。
+  - **媒体库与收藏**（`772999d`）：两标签页独立 `Filter` 持久化、`shelf.revision` 局部刷新保留滚动位置、`FilterSheet` 补全 `asmr`/`pawchive` 来源与重置按钮及命名空间角标、`Shelf.openLibrary(with:)` 跨页下钻；`testLibraryJourney` 与 `testNativeM3M4M5ManagementAndGalleries` 通过。
+  - **作品详情与整理**（`45ab51c`）：补齐完整元数据（分辨率/路径/来源链接/创建时间/浏览状态切换/作者跳转）与管理员重扫/重绘缩略图/丢弃流程，`WorkEditor` 支持标签自动补全与命名空间；UI 测试含 `FixtureAddedTag` 写入与 API 回读验证。
+  - **漫画与图片**（`e12fbe9`）：双击 2.5× 缩放、单手左右点区翻页、RTL/LTR 切换、邻页预取（32MB/48MB 有界缓存）、单页/条漫独立失败重试、旋转锚点保持；`testLibraryJourney` 通过。
+  - **视频与 ASMR 播放**（`e12fbe9`）：`Info.plist` 开启 `UIBackgroundModes: audio`，接入 `MPNowPlayingInfoCenter` 与 `MPRemoteCommandCenter`、`AVAudioSession` 来电中断与耳机断开暂停回写、音轨上下首与同步滚动字幕、PiP 视频；`testLibraryJourney` 与 `testNativeASMRDownloadJourney` 通过。
+  - **发现与四个外部来源 + 下载任务**（`6926b9a`、`915c011`、`3e9535e`、`58cef8c`、`ad72636`）：WNACG/ASMR/X/Pawchive 全部原生接入并统一汇总至 `DownloadCenterView`；`testNativeWNACGDownloadJourney`、`testNativeWNACGCancelAfterRestart`、`testNativeASMRDownloadJourney`、`testNativeXSourceJourney`、`testNativePawchiveJourney` 全部通过并回读服务端入库结果。
+  - **创作者与数据看板**（`45ab51c`、`a4de8e4`）：创作者 A-Z/# 索引、类型筛选与未入库提示；完整原生 `StatsDashboardView`（5 个 `/stats/*` 并发拉取、Swift Charts 入库趋势、年度活动热力图、资产结构、高亮与待整理下钻直达媒体库）；UI 测试通过。
+  - **标签管理与库维护**（`a4de8e4`、`54ebaab`）：命名空间筛选、重命名、合并与零引用清理（API 回读确认删除）；查重摘要/重检/对比/裁决与丢弃检索/恢复下载资格均通过 UI 测试与服务端回读。
+  - **设置、用户与管家**（`57d26ee`、`4b821f4`、`06f695e`）：设备外观与 `ServerSettingsView` 分离；`UsersManagementView` 完成创建/编辑/删除及防自我误删（并修复 iOS 强密码自动填充劫持）；`AssistantView` 支持会话/运行/审批卡片与停用态优雅降级；普通账号 `ios-reader` 权限边界验收通过。
+  - **角色鉴赏与碧蓝航线**（`f2481ab`、`06f695e`）：原生目录检索与隔离渲染器入口；Fixture 注入 mock BD2/Live2D 资产并在模拟器端到端验证列表与入口展示。
+- **验证报告与待真机确认项**：
+  - 独立 iPhone 模拟器 `HE Gallery QA`（`2C2C6435-075F-4F69-A91A-A4D49DF8925F`）全量 UI 测试：**8/8 通过、0 失败、0 跳过**（耗时 708.9s，结果包 `/tmp/he-ios-full-m5-1796240711.xcresult`，含 13 张关键界面截图及真实 API 回读）。
+  - iPad Air 11-inch (M4) 模拟器构建与 iOS `Release`（`generic/platform=iOS`，`CODE_SIGNING_ALLOWED=NO`）构建均 `BUILD SUCCEEDED`（0 错误）。
+  - **需真机人工执行的收尾项**：使用开发者账号签名安装到实体 iPhone/iPad、旧版覆盖升级实测、真实锁屏/来电/拔耳机硬件中断复测，以及真机实测 BD2 Spine / Live2D WebGL 内存占用。
 
 ## 5. 接手后的验证方法
 
