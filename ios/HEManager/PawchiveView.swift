@@ -248,7 +248,7 @@ struct PawchiveView: View {
     }
 
     var body: some View {
-        Group {
+        VStack(spacing: 0) {
             switch store.serviceState {
             case .loading:
                 ProgressView("检查 Pawchive 服务")
@@ -257,6 +257,7 @@ struct PawchiveView: View {
             case .disabled(let message):
                 ContentUnavailableView {
                     Label("Pawchive 服务未启用", systemImage: "pawprint")
+                        .accessibilityIdentifier("pawchive-disabled")
                 } description: {
                     Text(message)
                 } actions: {
@@ -265,7 +266,6 @@ struct PawchiveView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color(.systemGroupedBackground))
-                .accessibilityIdentifier("pawchive-disabled")
             case .failed(let message):
                 RetryView(message: message) { reloadTick += 1 }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -274,6 +274,7 @@ struct PawchiveView: View {
                 enabledContent
             }
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("pawchive-view")
         .navigationTitle("Pawchive")
         .navigationBarTitleDisplayMode(.inline)

@@ -696,6 +696,58 @@ def seed_x_import(db, models, root, picture):
         status="downloaded",
         downloaded_at=base_time,
     ))
+    media_row = db.get(models.Media, 3)
+    if media_row is not None:
+        media_row.source_site = "x"
+        media_row.source_url = imported_post.url
+        media_row.relative_path = "fixture_artist/900001/photograph.jpg"
+
+
+def seed_m4_management(db, models):
+    db.add(models.Tag(name="ZeroRefFixtureTag", namespace="general"))
+    db.add(models.DuplicateCandidate(
+        existing_media_id=2,
+        candidate_media_id=5,
+        level="suspected_duplicate",
+        similarity=92,
+        reason="Fixture video fingerprint similarity",
+        status="pending",
+    ))
+    db.add(models.DiscardedContent(
+        id="fixture-discard-restore",
+        title="Fixture Restore Candidate",
+        source_type="wnacg",
+        targets_json="[]",
+        cleanup_status="completed",
+    ))
+    db.flush()
+    db.add(models.DiscardedIdentity(key="wnacg:999", discard_id="fixture-discard-restore"))
+
+
+def seed_m5_galleries(root: Path):
+    bd2_root = root / "bd2"
+    bd2_char = bd2_root / "spine" / "char" / "fixture_char_01"
+    bd2_char.mkdir(parents=True, exist_ok=True)
+    (bd2_char / "fixture_char_01.skel").write_bytes(b"FIXTURE_SPINE_SKEL")
+    (bd2_char / "fixture_char_01.atlas").write_text(
+        "fixture_char_01.png\nsize: 64, 64\nformat: RGBA8888\nfilter: Linear, Linear\nrepeat: none\n",
+        encoding="utf-8",
+    )
+    Image.new("RGBA", (64, 64), (112, 102, 179, 255)).save(bd2_char / "fixture_char_01.png")
+
+    l2d_root = root / "l2d-models"
+    l2d_skin = l2d_root / "fixture_ship" / "fixture_ship_1"
+    l2d_skin.mkdir(parents=True, exist_ok=True)
+    (l2d_skin / "fixture_ship_1.model3.json").write_text(
+        json.dumps({"Version": 3, "FileReferences": {"Moc": "fixture_ship_1.moc3", "Textures": []}}),
+        encoding="utf-8",
+    )
+    (l2d_skin / "fixture_ship_1.moc3").write_bytes(b"MOC3")
+    (l2d_skin / "fixture_ship_1.l2d.json").write_text(
+        json.dumps({"name": "Fixture Ship Girl", "shop_id": 1001}),
+        encoding="utf-8",
+    )
+    return bd2_root, l2d_root
 
 
 def seed_pawchive(db, models, admin_user_id: int):
@@ -820,12 +872,15 @@ def main(repo, frontend=None):
         # Set before importing any backend module.
         downloads_pawchive = root / "downloads-pawchive"
         downloads_pawchive.mkdir(parents=True, exist_ok=True)
+        bd2_root, l2d_root = seed_m5_galleries(root)
         os.environ["HE_DATABASE_URL"] = f"sqlite:///{root / 'fixture.db'}"
         os.environ["HE_PAWCHIVE_ENABLED"] = os.environ.get("HE_FIXTURE_PAWCHIVE_ENABLED", "1")
         os.environ["HE_PAWCHIVE_DOWNLOAD_ROOT"] = str(downloads_pawchive)
         os.environ["HE_PAWCHIVE_STORAGE_SENTINEL"] = ""
         os.environ["HE_STORAGE_SENTINEL"] = ""
         os.environ["HE_REQUIRE_STORAGE_MOUNT"] = "0"
+        os.environ["HE_BD2_ASSET_ROOT"] = str(bd2_root)
+        os.environ["HE_L2D_MODELS_DIR"] = str(l2d_root)
         sys.path.insert(0, str(repo / "backend"))
         from app import auth, models
         from app.database import Base, SessionLocal, engine
@@ -884,6 +939,7 @@ def main(repo, frontend=None):
             seed_external_favorites(db, models, root)
             seed_x_import(db, models, root, picture)
             seed_pawchive(db, models, admin.id)
+            seed_m4_management(db, models)
             db.commit()
         if frontend:
             from starlette.applications import Starlette

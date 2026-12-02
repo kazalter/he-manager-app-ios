@@ -22,11 +22,14 @@ private struct AssistantWorkspace: View {
     }
 
     var body: some View {
-        Group {
+        VStack(spacing: 0) {
             if let disabled = state.disabled {
-                ContentUnavailableView("媒体库管家未启用", systemImage: "sparkles",
-                                       description: Text(disabled))
-                    .accessibilityIdentifier("assistant-disabled")
+                ContentUnavailableView {
+                    Label("媒体库管家未启用", systemImage: "sparkles")
+                        .accessibilityIdentifier("assistant-disabled")
+                } description: {
+                    Text(disabled)
+                }
             } else if state.capabilities != nil {
                 workspace
             } else if let problem = state.startupProblem {
@@ -35,6 +38,7 @@ private struct AssistantWorkspace: View {
                 ProgressView("正在检查管家状态")
             }
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("assistant-view")
         .navigationTitle("媒体库管家")
         .navigationBarTitleDisplayMode(.inline)

@@ -208,9 +208,9 @@ private struct UserEditor: View {
             Form {
                 Section {
                     TextField("用户名", text: $username)
-                        .textContentType(.username).textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
                     SecureField(user == nil ? "密码" : "新密码（选填）", text: $password)
-                        .textContentType(.newPassword)
+                        .textContentType(.oneTimeCode)
                 } header: {
                     Text("登录信息")
                 } footer: {
