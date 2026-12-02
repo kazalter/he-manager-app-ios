@@ -1,5 +1,8 @@
 """Run the HE backend with disposable media on loopback for the iOS UI tests."""
+from datetime import datetime, timedelta
+import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import re
@@ -7,8 +10,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 import wave
 
 from PIL import Image
@@ -17,6 +21,12 @@ import uvicorn
 
 WNACG_BASE = "https://wnacg.fixture.invalid"
 ASMR_BASE = "https://asmr.fixture.invalid"
+X_MEDIA_BASE = "https://pbs.twimg.fixture.invalid"
+X_FIXTURE_COOKIE = "auth_token=fixture-x-token; ct0=fixture-ct0; twid=u%3D90001"
+X_SLOW_TWEET_ID = "900099"
+PAWCHIVE_USERNAME = "fixture-pawchive"
+PAWCHIVE_PASSWORD = "fixture-pawchive-password"
+PAWCHIVE_SESSION_COOKIE = "fixture-pawchive-session"
 WNACG_ITEMS = {
     101: "Fixture WNACG in library",
     102: "Fixture WNACG download",
@@ -25,6 +35,681 @@ WNACG_ITEMS = {
     105: "Fixture WNACG discarded",
     **{index: f"Fixture page entry {index}" for index in range(201, 229)},
 }
+
+
+def _pawchive_hash_path(seed_name: str, ext: str) -> str:
+    digest = hashlib.sha256(seed_name.encode("utf-8")).hexdigest()
+    return f"/{digest[:2]}/{digest[2:4]}/{digest}.{ext}"
+
+
+class _FakePawchiveConnection:
+    def close(self) -> None:
+        pass
+
+
+class _FakePawchiveResponse:
+    will_close = True
+
+    def __init__(self, status: int, body: bytes, headers: dict[str, str]):
+        self.status = status
+        self._buf = io.BytesIO(body)
+        self._headers = {key.lower(): value for key, value in headers.items()}
+
+    def getheader(self, name: str, default: str | None = None) -> str | None:
+        return self._headers.get(name.lower(), default)
+
+    def read(self, size: int = -1) -> bytes:
+        return self._buf.read(size)
+
+    def read1(self, size: int = -1) -> bytes:
+        return self._buf.read(size)
+
+    def isclosed(self) -> bool:
+        return self._buf.closed
+
+    def close(self) -> None:
+        self._buf.close()
+
+
+def _parse_single_range(range_header: str, total: int) -> tuple[int, int] | None:
+    match = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header.strip())
+    if not match or total <= 0:
+        return None
+    start_str, end_str = match.groups()
+    if not start_str and not end_str:
+        return None
+    if not start_str:
+        suffix = int(end_str)
+        if suffix <= 0:
+            return None
+        start = max(0, total - suffix)
+        end = total - 1
+    else:
+        start = int(start_str)
+        if start >= total:
+            return None
+        end = int(end_str) if end_str else total - 1
+        end = min(end, total - 1)
+    if start > end:
+        return None
+    return start, end
+
+
+def install_x_upstreams(book, movie):
+    from app.x_import import client as x_client, importer as x_importer, sync as x_sync
+
+    photo_bytes = (book / "1.jpg").read_bytes()
+    alt_photo_bytes = (book / "2.jpg").read_bytes()
+    video_bytes = movie.read_bytes()
+    retry_failed_once = False
+    state_lock = threading.Lock()
+
+    x_importer.TWEET_DELAY_SEC = 0.05
+    x_importer.MEDIA_DELAY_SEC = 0.02
+    x_sync.PAGE_DELAY_SEC = 0.05
+
+    tweets = {
+        "900001": x_client.TweetData(
+            tweet_id="900001",
+            author_screen_name="fixture_artist",
+            author_name="Fixture Artist",
+            posted_at="2026-11-28T10:00:00Z",
+            full_text="Fixture X already imported photo",
+            media=[
+                x_client.TweetMedia(
+                    media_index=0, media_type="photo",
+                    url=f"{X_MEDIA_BASE}/900001/1.jpg", width=480, height=720,
+                ),
+            ],
+        ),
+        "900002": x_client.TweetData(
+            tweet_id="900002",
+            author_screen_name="fixture_artist",
+            author_name="Fixture Artist",
+            posted_at="2026-11-29T10:00:00Z",
+            full_text="Fixture X pending photo and video #FixtureArt",
+            media=[
+                x_client.TweetMedia(
+                    media_index=0, media_type="photo",
+                    url=f"{X_MEDIA_BASE}/900002/1.jpg", width=480, height=720,
+                ),
+                x_client.TweetMedia(
+                    media_index=1, media_type="video",
+                    url=f"{X_MEDIA_BASE}/900002/2.mp4", width=320, height=240, duration_ms=2000,
+                ),
+            ],
+        ),
+        "900003": x_client.TweetData(
+            tweet_id="900003",
+            author_screen_name="fixture_retry",
+            author_name="Fixture Retry",
+            posted_at="2026-11-30T10:00:00Z",
+            full_text="Fixture X retry photo",
+            media=[
+                x_client.TweetMedia(
+                    media_index=0, media_type="photo",
+                    url=f"{X_MEDIA_BASE}/900003/1.jpg", width=480, height=720,
+                ),
+            ],
+        ),
+        "900004": x_client.TweetData(
+            tweet_id="900004",
+            author_screen_name="fixture_text",
+            author_name="Fixture Text",
+            posted_at="2026-12-01T10:00:00Z",
+            full_text="Fixture X skipped text-only post",
+            media=[],
+        ),
+        "900005": x_client.TweetData(
+            tweet_id="900005",
+            author_screen_name="fixture_sync",
+            author_name="Fixture Sync",
+            posted_at="2026-12-01T12:00:00Z",
+            full_text="Fixture X synced photo",
+            media=[
+                x_client.TweetMedia(
+                    media_index=0, media_type="photo",
+                    url=f"{X_MEDIA_BASE}/900005/1.jpg", width=480, height=720,
+                ),
+            ],
+        ),
+        "900006": x_client.TweetData(
+            tweet_id="900006",
+            author_screen_name="fixture_sync",
+            author_name="Fixture Sync",
+            posted_at="2026-12-01T14:00:00Z",
+            full_text="Fixture X synced video",
+            media=[
+                x_client.TweetMedia(
+                    media_index=0, media_type="video",
+                    url=f"{X_MEDIA_BASE}/900006/1.mp4", width=320, height=240, duration_ms=2000,
+                ),
+            ],
+        ),
+        X_SLOW_TWEET_ID: x_client.TweetData(
+            tweet_id=X_SLOW_TWEET_ID,
+            author_screen_name="fixture_slow",
+            author_name="Fixture Slow",
+            posted_at="2026-12-02T09:00:00Z",
+            full_text="Fixture X slow download",
+            media=[
+                x_client.TweetMedia(
+                    media_index=0, media_type="photo",
+                    url=f"{X_MEDIA_BASE}/{X_SLOW_TWEET_ID}/1.jpg", width=480, height=720,
+                ),
+            ],
+        ),
+    }
+
+    likes_pages = {
+        None: (
+            [
+                x_client.LikedTweet(
+                    tweet_id="900005",
+                    url="https://x.com/fixture_sync/status/900005",
+                    author_screen_name="fixture_sync",
+                    full_text="Fixture X synced photo",
+                ),
+                x_client.LikedTweet(
+                    tweet_id="900002",
+                    url="https://x.com/fixture_artist/status/900002",
+                    author_screen_name="fixture_artist",
+                    full_text="Fixture X pending photo and video #FixtureArt",
+                ),
+            ],
+            "x-cursor-page-2",
+        ),
+        "x-cursor-page-2": (
+            [
+                x_client.LikedTweet(
+                    tweet_id="900006",
+                    url="https://x.com/fixture_sync/status/900006",
+                    author_screen_name="fixture_sync",
+                    full_text="Fixture X synced video",
+                ),
+                x_client.LikedTweet(
+                    tweet_id="900001",
+                    url="https://x.com/fixture_artist/status/900001",
+                    author_screen_name="fixture_artist",
+                    full_text="Fixture X already imported photo",
+                ),
+            ],
+            None,
+        ),
+    }
+
+    def fetch_likes_page(*, cookie, user_id, cursor=None, count=20, timeout=30):
+        if not cookie or "invalid" in cookie.lower() or "expired" in cookie.lower():
+            raise x_client.TweetUnavailable("Fixture X Cookie rejected")
+        return likes_pages.get(cursor, ([], None))
+
+    def fetch_tweet(tweet_id, *, cookie=None, timeout=20):
+        if cookie and ("invalid" in cookie.lower() or "expired" in cookie.lower()):
+            raise x_client.TweetUnavailable("Fixture X Cookie rejected")
+        if tweet_id in tweets:
+            return tweets[tweet_id]
+        # Allow archive uploads with arbitrary tweet IDs to import cleanly in tests.
+        return x_client.TweetData(
+            tweet_id=str(tweet_id),
+            author_screen_name="fixture_archive",
+            author_name="Fixture Archive",
+            posted_at="2026-12-02T10:00:00Z",
+            full_text=f"Fixture X archived post {tweet_id}",
+            media=[
+                x_client.TweetMedia(
+                    media_index=0, media_type="photo",
+                    url=f"{X_MEDIA_BASE}/{tweet_id}/1.jpg", width=480, height=720,
+                ),
+            ],
+        )
+
+    def download_media(url, *, timeout=60, retries=2):
+        nonlocal retry_failed_once
+        path = urlparse(url).path
+        if path.startswith("/900003/"):
+            with state_lock:
+                if not retry_failed_once:
+                    retry_failed_once = True
+                    raise x_client.TweetTransientError("Fixture X upstream failed once")
+        if path.startswith(f"/{X_SLOW_TWEET_ID}/"):
+            time.sleep(10)
+        if path.endswith(".mp4"):
+            return video_bytes, "video/mp4"
+        if path.startswith("/900005/"):
+            return alt_photo_bytes, "image/jpeg"
+        return photo_bytes, "image/jpeg"
+
+    x_client.fetch_likes_page = fetch_likes_page
+    x_client.fetch_tweet = fetch_tweet
+    x_client.download_media = download_media
+
+
+def install_pawchive_upstreams(book, movie):
+    from app.services.external.pawchive import client as paw_client
+
+    pages = [(book / f"{idx}.jpg").read_bytes() for idx in range(1, 4)]
+    video_bytes = movie.read_bytes()
+    state_lock = threading.Lock()
+    retry_failed_once = False
+
+    creators_directory = [
+        {
+            "service": "fanbox",
+            "id": "fixture-artist",
+            "name": "Fixture Artist",
+            "updated": 1764600000,
+            "favorited": 1280,
+        },
+        {
+            "service": "patreon",
+            "id": "fixture-patreon",
+            "name": "Fixture Patreon Studio",
+            "updated": 1764500000,
+            "favorited": 640,
+        },
+        {
+            "service": "fantia",
+            "id": "fixture-fantia",
+            "name": "Fixture Fantia Creator",
+            "updated": 1764400000,
+            "favorited": 320,
+        },
+    ]
+    creators_by_key = {(item["service"], item["id"]): item for item in creators_directory}
+    account_favorites: list[tuple[str, str]] = [("fanbox", "fixture-artist")]
+
+    blobs: dict[str, tuple[bytes, str]] = {}
+
+    def register_blob(seed_name: str, ext: str, data: bytes, content_type: str) -> str:
+        path = _pawchive_hash_path(seed_name, ext)
+        blobs[path] = (data, content_type)
+        return path
+
+    p101_cover = register_blob("fanbox-101-cover", "jpg", pages[0], "image/jpeg")
+    p101_page2 = register_blob("fanbox-101-page2", "jpg", pages[1], "image/jpeg")
+    p101_clip = register_blob("fanbox-101-clip", "mp4", video_bytes, "video/mp4")
+    p102_retry = register_blob("fanbox-102-retry", "jpg", pages[2], "image/jpeg")
+    p103_zip = _pawchive_hash_path("fanbox-103-archive", "zip")
+    p104_reel = register_blob("fanbox-104-reel", "mp4", video_bytes, "video/mp4")
+    p201_art = register_blob("patreon-201-art", "jpg", pages[1], "image/jpeg")
+    p301_art = register_blob("fantia-301-art", "jpg", pages[2], "image/jpeg")
+
+    base_time = datetime(2026, 12, 1, 12, 0, 0)
+    fanbox_posts = [
+        {
+            "id": "post-101",
+            "user": "fixture-artist",
+            "service": "fanbox",
+            "title": "Fixture Pawchive mixed media",
+            "published": base_time.isoformat(),
+            "tags": ["illustration", "animation"],
+            "file": {"name": "cover.jpg", "path": p101_cover},
+            "attachments": [
+                {"name": "page2.jpg", "path": p101_page2},
+                {"name": "clip.mp4", "path": p101_clip},
+            ],
+        },
+        {
+            "id": "post-102",
+            "user": "fixture-artist",
+            "service": "fanbox",
+            "title": "Fixture Pawchive retry gallery",
+            "published": (base_time - timedelta(hours=1)).isoformat(),
+            "tags": ["retry"],
+            "file": {"name": "retry-1.jpg", "path": p102_retry},
+            "attachments": [],
+        },
+        {
+            "id": "post-103",
+            "user": "fixture-artist",
+            "service": "fanbox",
+            "title": "Fixture Pawchive empty attachments",
+            "published": (base_time - timedelta(hours=2)).isoformat(),
+            "tags": ["notice"],
+            "file": {},
+            "attachments": [{"name": "archive.zip", "path": p103_zip}],
+        },
+        {
+            "id": "post-104",
+            "user": "fixture-artist",
+            "service": "fanbox",
+            "title": "Fixture Pawchive video only",
+            "published": (base_time - timedelta(hours=3)).isoformat(),
+            "tags": ["video"],
+            "file": {},
+            "attachments": [{"name": "reel.mp4", "path": p104_reel}],
+        },
+    ]
+    # Add enough posts (total 52) so provider.list_posts produces a real signed
+    # cursor for page 2 (PAGE_SIZE = 50).
+    for index in range(105, 153):
+        art_path = register_blob(f"fanbox-{index}", "jpg", pages[index % len(pages)], "image/jpeg")
+        fanbox_posts.append({
+            "id": f"post-{index}",
+            "user": "fixture-artist",
+            "service": "fanbox",
+            "title": f"Fixture Pawchive gallery entry {index}",
+            "published": (base_time - timedelta(hours=index - 100)).isoformat(),
+            "tags": ["gallery"],
+            "file": {"name": f"art-{index}.jpg", "path": art_path},
+            "attachments": [],
+        })
+
+    patreon_posts = [
+        {
+            "id": "post-201",
+            "user": "fixture-patreon",
+            "service": "patreon",
+            "title": "Fixture Patreon illustration",
+            "published": (base_time - timedelta(days=1)).isoformat(),
+            "tags": ["sketch"],
+            "file": {"name": "patreon-art.jpg", "path": p201_art},
+            "attachments": [],
+        },
+        {
+            "id": "post-202",
+            "user": "fixture-patreon",
+            "service": "patreon",
+            "title": "Fixture Patreon empty note",
+            "published": (base_time - timedelta(days=2)).isoformat(),
+            "tags": ["note"],
+            "file": {},
+            "attachments": [],
+        },
+    ]
+
+    fantia_posts = [
+        {
+            "id": "post-301",
+            "user": "fixture-fantia",
+            "service": "fantia",
+            "title": "Fixture Fantia pack",
+            "published": (base_time - timedelta(days=3)).isoformat(),
+            "tags": ["pack"],
+            "file": {"name": "fantia-art.jpg", "path": p301_art},
+            "attachments": [],
+        },
+    ]
+
+    posts_by_creator = {
+        ("fanbox", "fixture-artist"): fanbox_posts,
+        ("patreon", "fixture-patreon"): patreon_posts,
+        ("fantia", "fixture-fantia"): fantia_posts,
+    }
+    all_posts = fanbox_posts + patreon_posts + fantia_posts
+    posts_by_key = {(p["service"], p["user"], p["id"]): p for p in all_posts}
+
+    def get_creator_directory():
+        return [dict(item) for item in creators_directory]
+
+    def get_json(path: str, params: dict | None = None):
+        params = params or {}
+        if path == "/api/v1/posts":
+            offset = int(params.get("o") or 0)
+            query = str(params.get("q") or "").strip().lower()
+            items = all_posts
+            if query:
+                items = [
+                    p for p in items
+                    if query in p["title"].lower()
+                    or query in p["user"].lower()
+                    or any(query in t.lower() for t in p.get("tags") or [])
+                ]
+            return [dict(p) for p in items[offset : offset + 50]]
+
+        profile_match = re.fullmatch(r"/api/v1/([^/]+)/user/([^/]+)/profile", path)
+        if profile_match:
+            key = (profile_match.group(1), profile_match.group(2))
+            creator = creators_by_key.get(key)
+            if not creator:
+                raise paw_client.PawchiveError("NOT_FOUND", "来源内容不存在", 404)
+            return dict(creator)
+
+        post_match = re.fullmatch(r"/api/v1/([^/]+)/user/([^/]+)/post/([^/]+)", path)
+        if post_match:
+            key = (post_match.group(1), post_match.group(2), post_match.group(3))
+            post = posts_by_key.get(key)
+            if not post:
+                raise paw_client.PawchiveError("NOT_FOUND", "来源内容不存在", 404)
+            return dict(post)
+
+        creator_posts_match = re.fullmatch(r"/api/v1/([^/]+)/user/([^/]+)", path)
+        if creator_posts_match:
+            key = (creator_posts_match.group(1), creator_posts_match.group(2))
+            if key not in creators_by_key:
+                raise paw_client.PawchiveError("NOT_FOUND", "来源内容不存在", 404)
+            offset = int(params.get("o") or 0)
+            query = str(params.get("q") or "").strip().lower()
+            tag = str(params.get("tag") or "").strip().lower()
+            items = posts_by_creator.get(key, [])
+            if query:
+                items = [p for p in items if query in p["title"].lower()]
+            if tag:
+                items = [p for p in items if any(tag == t.lower() for t in p.get("tags") or [])]
+            return [dict(p) for p in items[offset : offset + 50]]
+
+        raise paw_client.PawchiveError("NOT_FOUND", "来源内容不存在", 404)
+
+    def account_request(
+        target: str,
+        *,
+        method: str = "GET",
+        cookies: dict[str, str] | None = None,
+        form: dict[str, str] | None = None,
+        body_limit: int = paw_client.JSON_LIMIT,
+        timeout: float = 20,
+        budget: float | None = None,
+    ):
+        parsed = urlsplit(target)
+        cookies = cookies or {}
+        if parsed.path == "/account/login":
+            if method == "GET":
+                return 200, [("Set-Cookie", "csrf=fixture-csrf; Path=/")], b"<form></form>"
+            if method == "POST":
+                form = form or {}
+                if form.get("username") == PAWCHIVE_USERNAME and form.get("password") == PAWCHIVE_PASSWORD:
+                    return 302, [("Set-Cookie", f"session={PAWCHIVE_SESSION_COOKIE}; Path=/")], b""
+                return 401, [], b""
+        if parsed.path == "/account/logout" and method == "GET":
+            return 200, [("Set-Cookie", "session=; Max-Age=0; Path=/")], b""
+        if cookies.get("session") != PAWCHIVE_SESSION_COOKIE:
+            return 401, [], b""
+        if parsed.path == "/api/v1/account/favorites" and method == "GET":
+            with state_lock:
+                payload = [
+                    {
+                        "service": service,
+                        "id": creator_id,
+                        "name": creators_by_key.get((service, creator_id), {}).get("name", creator_id),
+                        "updated": "2026-12-01T12:00:00Z",
+                    }
+                    for service, creator_id in account_favorites
+                ]
+            return 200, [("Content-Type", "application/json")], json.dumps(payload).encode("utf-8")
+        fav_match = re.fullmatch(r"/api/v1/favorites/creator/([^/]+)/([^/]+)", parsed.path)
+        if fav_match:
+            key = (fav_match.group(1), fav_match.group(2))
+            if key not in creators_by_key:
+                return 404, [], b""
+            with state_lock:
+                if method == "POST":
+                    if key not in account_favorites:
+                        account_favorites.append(key)
+                    return 200, [("Content-Type", "application/json")], b'{"ok":true}'
+                if method == "DELETE":
+                    if key in account_favorites:
+                        account_favorites.remove(key)
+                    return 200, [("Content-Type", "application/json")], b'{"ok":true}'
+        return 404, [], b""
+
+    def fake_request(host: str, target: str, *, range_header: str | None = None):
+        art_match = re.fullmatch(r"/(icons|banners)/([^/]+)/([^/]+)", target)
+        if host == paw_client.API_HOST and art_match:
+            kind, service, creator_id = art_match.groups()
+            if (service, creator_id) not in creators_by_key:
+                return _FakePawchiveConnection(), _FakePawchiveResponse(404, b"", {})
+            body = pages[0] if kind == "icons" else pages[1]
+            return _FakePawchiveConnection(), _FakePawchiveResponse(
+                200, body, {"Content-Type": "image/jpeg", "Content-Length": str(len(body))},
+            )
+        raise paw_client.PawchiveError("UPSTREAM_UNAVAILABLE", "Fixture blocked external Pawchive request", 502)
+
+    def open_media(path: str, *, preview: bool = False, range_header: str | None = None, source_url: str | None = None):
+        nonlocal retry_failed_once
+        blob = blobs.get(path)
+        if blob is None:
+            raise paw_client.PawchiveError("NOT_FOUND", "来源内容不存在", 404)
+        if path == p102_retry and not preview:
+            with state_lock:
+                if not retry_failed_once:
+                    retry_failed_once = True
+                    raise paw_client.PawchiveError("UPSTREAM_UNAVAILABLE", "Fixture Pawchive failed once", 502)
+        body, content_type = blob
+        if preview and content_type.startswith("video/"):
+            body, content_type = pages[0], "image/jpeg"
+        total = len(body)
+        if range_header:
+            parsed_range = _parse_single_range(range_header, total)
+            if parsed_range is None:
+                return _FakePawchiveConnection(), _FakePawchiveResponse(
+                    416, b"", {"Content-Range": f"bytes */{total}"},
+                )
+            start, end = parsed_range
+            chunk = body[start : end + 1]
+            return _FakePawchiveConnection(), _FakePawchiveResponse(
+                206,
+                chunk,
+                {
+                    "Content-Type": content_type,
+                    "Content-Length": str(len(chunk)),
+                    "Content-Range": f"bytes {start}-{end}/{total}",
+                    "Accept-Ranges": "bytes",
+                },
+            )
+        return _FakePawchiveConnection(), _FakePawchiveResponse(
+            200,
+            body,
+            {
+                "Content-Type": content_type,
+                "Content-Length": str(total),
+                "Accept-Ranges": "bytes",
+            },
+        )
+
+    paw_client.get_creator_directory = get_creator_directory
+    paw_client.get_json = get_json
+    paw_client.account_request = account_request
+    paw_client._request = fake_request
+    paw_client.open_media = open_media
+
+
+def seed_x_import(db, models, root, picture):
+    downloads_x = root / "downloads-x"
+    downloads_x.mkdir(parents=True, exist_ok=True)
+    base_time = datetime(2026, 12, 1, 10, 0, 0)
+    source = models.XImportSource(
+        id=1,
+        name="Fixture X",
+        cookie=X_FIXTURE_COOKIE,
+        download_root_path=str(downloads_x),
+        last_archive_name="fixture-archive.zip",
+        last_archive_imported_at=base_time,
+    )
+    db.add(source)
+    db.flush()
+
+    imported_post = models.XPost(
+        id=1,
+        source_id=source.id,
+        tweet_id="900001",
+        url="https://x.com/fixture_artist/status/900001",
+        author_screen_name="fixture_artist",
+        author_name="Fixture Artist",
+        posted_at=base_time - timedelta(days=3),
+        full_text="Fixture X already imported photo",
+        media_count=1,
+        has_media=True,
+        status="completed",
+        completed_at=base_time,
+        discovered_at=base_time - timedelta(minutes=30),
+        archive_name="fixture-archive.zip",
+    )
+    pending_ok = models.XPost(
+        id=2,
+        source_id=source.id,
+        tweet_id="900002",
+        url="https://x.com/fixture_artist/status/900002",
+        author_screen_name="fixture_artist",
+        author_name="Fixture Artist",
+        posted_at=base_time - timedelta(days=2),
+        full_text="Fixture X pending photo and video #FixtureArt",
+        media_count=0,
+        has_media=False,
+        status="pending",
+        discovered_at=base_time - timedelta(minutes=20),
+        archive_name="fixture-archive.zip",
+    )
+    pending_retry = models.XPost(
+        id=3,
+        source_id=source.id,
+        tweet_id="900003",
+        url="https://x.com/fixture_retry/status/900003",
+        author_screen_name="fixture_retry",
+        author_name="Fixture Retry",
+        posted_at=base_time - timedelta(days=1),
+        full_text="Fixture X retry photo",
+        media_count=0,
+        has_media=False,
+        status="pending",
+        discovered_at=base_time - timedelta(minutes=10),
+        archive_name="fixture-archive.zip",
+    )
+    skipped_post = models.XPost(
+        id=4,
+        source_id=source.id,
+        tweet_id="900004",
+        url="https://x.com/fixture_text/status/900004",
+        author_screen_name="fixture_text",
+        author_name="Fixture Text",
+        posted_at=base_time,
+        full_text="Fixture X skipped text-only post",
+        media_count=0,
+        has_media=False,
+        status="skipped",
+        error_message="无媒体",
+        completed_at=base_time,
+        discovered_at=base_time,
+        archive_name="fixture-archive.zip",
+    )
+    db.add_all([imported_post, pending_ok, pending_retry, skipped_post])
+    db.flush()
+    db.add(models.XMediaItem(
+        post_id=imported_post.id,
+        media_index=0,
+        media_type="photo",
+        remote_url=f"{X_MEDIA_BASE}/900001/1.jpg",
+        local_path=str(picture),
+        file_size=picture.stat().st_size,
+        width=480,
+        height=720,
+        library_media_id=3,
+        status="downloaded",
+        downloaded_at=base_time,
+    ))
+
+
+def seed_pawchive(db, models, admin_user_id: int):
+    db.add(models.PawchiveAccountSession(
+        user_id=admin_user_id,
+        cookies_json=json.dumps({"session": PAWCHIVE_SESSION_COOKIE}),
+    ))
+    db.add(models.PawchiveCreatorFavorite(
+        user_id=admin_user_id,
+        service="patreon",
+        creator_id="fixture-patreon",
+        creator_name="Fixture Patreon Studio",
+        source_url="https://pawchive.pw/patreon/user/fixture-patreon",
+    ))
 
 
 def install_external_upstreams(book, recording, root):
@@ -133,8 +818,14 @@ def main(repo, frontend=None):
         runtime.mkdir()
         os.chdir(runtime)
         # Set before importing any backend module.
+        downloads_pawchive = root / "downloads-pawchive"
+        downloads_pawchive.mkdir(parents=True, exist_ok=True)
         os.environ["HE_DATABASE_URL"] = f"sqlite:///{root / 'fixture.db'}"
-        os.environ["HE_PAWCHIVE_ENABLED"] = "0"
+        os.environ["HE_PAWCHIVE_ENABLED"] = os.environ.get("HE_FIXTURE_PAWCHIVE_ENABLED", "1")
+        os.environ["HE_PAWCHIVE_DOWNLOAD_ROOT"] = str(downloads_pawchive)
+        os.environ["HE_PAWCHIVE_STORAGE_SENTINEL"] = ""
+        os.environ["HE_STORAGE_SENTINEL"] = ""
+        os.environ["HE_REQUIRE_STORAGE_MOUNT"] = "0"
         sys.path.insert(0, str(repo / "backend"))
         from app import auth, models
         from app.database import Base, SessionLocal, engine
@@ -157,10 +848,14 @@ def main(repo, frontend=None):
             audio.setparams((1, 2, 8000, 0, "NONE", ""))
             audio.writeframes(bytes(12 * 8000 * 2))
         install_external_upstreams(book, recording, root)
+        install_x_upstreams(book, movie)
+        install_pawchive_upstreams(book, movie)
 
         with SessionLocal() as db:
-            db.add(models.User(username="ios-fixture", password_hash=auth.hash_password("ios-test-only"), is_admin=True))
-            db.add(models.User(username="ios-reader", password_hash=auth.hash_password("ios-test-only"), is_admin=False))
+            admin = models.User(username="ios-fixture", password_hash=auth.hash_password("ios-test-only"), is_admin=True)
+            reader = models.User(username="ios-reader", password_hash=auth.hash_password("ios-test-only"), is_admin=False)
+            db.add_all([admin, reader])
+            db.flush()
             for number, (kind, path) in enumerate([("audio", recording), ("video", movie), ("image", picture), ("manga", book)], start=1):
                 # Crop the server project's public demo artwork to avoid private covers in UI snapshots.
                 art = repo / "docs/screenshots/library-desktop.jpg"
@@ -187,6 +882,8 @@ def main(repo, frontend=None):
                                 relative_path=second_movie.name, extension=".mp4", media_type="video",
                                 cover_path="fixture-2.jpg" if art.is_file() else cover, file_size=second_movie.stat().st_size))
             seed_external_favorites(db, models, root)
+            seed_x_import(db, models, root, picture)
+            seed_pawchive(db, models, admin.id)
             db.commit()
         if frontend:
             from starlette.applications import Starlette
