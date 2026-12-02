@@ -1,0 +1,14 @@
+{
+  "info": {
+    "author": "xcode",
+    "version": 1
+  },
+  "images": [
+    {
+      "filename": "HE.png",
+      "platform": "ios",
+      "idiom": "universal",
+      "size": "1024x1024"
+    }
+  ]
+}

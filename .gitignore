@@ -22,3 +22,8 @@ local.properties
 Thumbs.db
 *.tmp
 *.bak
+
+# --- Xcode user state -------------------------------------------------------
+xcuserdata/
+DerivedData/
+*.xcresult/
