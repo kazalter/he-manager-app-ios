@@ -2,13 +2,19 @@ import SwiftUI
 
 private enum Catalog: String, CaseIterable {
     case wnacg = "WNACG", x = "X", asmr = "ASMR", pawchive = "Pawchive"
-    var provider: FavoriteProvider? { FavoriteProvider(rawValue: rawValue.lowercased()) }
-    var route: String { "/external?source=" + rawValue.lowercased() }
     var subtitle: String {
         switch self { case .wnacg: "漫画收藏"; case .x: "喜欢的帖子"; case .asmr: "声音作品"; case .pawchive: "作者与归档" }
     }
     var color: Color {
         switch self { case .wnacg: .indigo; case .x: .black; case .asmr: MediaKind.audio.ink; case .pawchive: MediaKind.image.ink }
+    }
+    @ViewBuilder var destination: some View {
+        switch self {
+        case .wnacg: ExternalFavoritesView(provider: .wnacg)
+        case .x: XSourceView()
+        case .asmr: ExternalFavoritesView(provider: .asmr)
+        case .pawchive: PawchiveView()
+        }
     }
 }
 
@@ -25,14 +31,13 @@ struct DiscoverView: View {
                         LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
                             ForEach(Catalog.allCases, id: \.self) { source in
                                 NavigationLink {
-                                    if let provider = source.provider { ExternalFavoritesView(provider: provider) }
-                                    else { WebTool(title: source.rawValue, route: source.route) }
+                                    source.destination
                                 } label: {
                                     VStack(alignment: .leading, spacing: 11) {
                                         HStack {
                                             Image("Source" + source.rawValue).resizable().scaledToFit().frame(width: 42, height: 32)
                                             Spacer()
-                                            Image(systemName: source.provider == nil ? "arrow.up.right" : "chevron.forward").font(.subheadline)
+                                            Image(systemName: "chevron.forward").font(.subheadline)
                                         }
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(source.rawValue).font(.custom("Geist-Bold", size: 21, relativeTo: .title3))

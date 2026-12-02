@@ -9,6 +9,7 @@ struct DownloadCenterView: View {
     @State private var checked = false
     @State private var checking = false
     @State private var confirmClear = false
+    @State private var refreshTick = 0
 
     private var pollingIDs: [String] {
         scenePhase == .active ? downloads.records.filter { downloads.shouldPoll($0.id) }.map(\.id) : []
@@ -38,24 +39,20 @@ struct DownloadCenterView: View {
                         }
                     }
                 }
-                if downloads.records.isEmpty, downloads.unconfirmed == nil {
-                    ContentUnavailableView("暂无下载任务", systemImage: "arrow.down.circle",
-                                           description: Text("在发现中选择 WNACG 或 ASMR 收藏，提交服务器下载。"))
-                        .listRowBackground(Color.clear)
-                }
-                ForEach(downloads.records) { record in
-                    NavigationLink { DownloadJobView(jobID: record.id) } label: {
-                        DownloadSummary(record: record, missing: downloads.missing.contains(record.id),
-                                        error: downloads.errors[record.id])
-                    }.accessibilityIdentifier("download-job-\(record.id)")
-                }
-                Section {
-                    NavigationLink {
-                        WebTool(title: "Pawchive 下载任务", route: "/downloads")
-                    } label: {
-                        Label("Pawchive 下载任务", systemImage: "arrow.up.right.square")
+                Section("WNACG / ASMR 下载") {
+                    if downloads.records.isEmpty, downloads.unconfirmed == nil {
+                        Text("暂无 WNACG 或 ASMR 下载任务")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    ForEach(downloads.records) { record in
+                        NavigationLink { DownloadJobView(jobID: record.id) } label: {
+                            DownloadSummary(record: record, missing: downloads.missing.contains(record.id),
+                                            error: downloads.errors[record.id])
+                        }.accessibilityIdentifier("download-job-\(record.id)")
                     }
                 }
+                XJobsCenterSection().id("x-jobs-\(refreshTick)")
+                PawchiveJobsCenterSection(refreshTrigger: refreshTick)
             }
         }
         .navigationTitle("下载任务")
@@ -70,6 +67,7 @@ struct DownloadCenterView: View {
         .refreshable {
             await load()
             await downloads.refreshAll(includingFinished: true)
+            refreshTick += 1
         }
         .onChange(of: downloads.unconfirmed != nil) { _, _ in checked = false }
         .alert("清除待确认记录？", isPresented: $confirmClear) {
