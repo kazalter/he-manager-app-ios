@@ -5,6 +5,7 @@ import SwiftUI
 private struct AudioTrack: Decodable {
     let title: String
     let duration: Double?
+    let lyrics: String?
 }
 private struct TrackList: Decodable { let tracks: [AudioTrack] }
 
@@ -185,14 +186,18 @@ struct PlayerView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ZStack {
+            if media.kind == .audio {
+                AudioDeck(media: media, playback: playback) { attempt += 1 }
+            } else {
+                ZStack {
                 Color.black
                 NativePlayer(player: playback.player).accessibilityIdentifier("nativePlayer")
                 if playback.loading { ProgressView().tint(.white) }
                 if let error = playback.problem {
                     RetryView(message: error) { attempt += 1 }.preferredColorScheme(.dark).background(.black)
                 }
-            }.frame(maxHeight: media.kind == .audio ? 235 : .infinity)
+                }.frame(maxHeight: .infinity)
+            }
             if media.kind == .audio {
                 List(Array(playback.tracks.enumerated()), id: \.offset) { index, track in
                     Button {
@@ -223,4 +228,121 @@ private struct NativePlayer: UIViewControllerRepresentable {
         return controller
     }
     func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {}
+}
+
+private struct AudioDeck: View {
+    let media: Media
+    @ObservedObject var playback: Playback
+    let retry: () -> Void
+    @State private var scrubbing: Double?
+    @State private var showLyrics = false
+    @AppStorage("listeningRate") private var rate = 1.0
+    @Environment(\.verticalSizeClass) private var size
+    private var track: AudioTrack? { playback.tracks.indices.contains(playback.selected) ? playback.tracks[playback.selected] : nil }
+
+    var body: some View {
+        VStack(spacing: 12) {
+            HStack(alignment: .center, spacing: 14) {
+                Cover(name: media.coverPath, kind: .audio)
+                    .frame(width: size == .compact ? 52 : 83, height: size == .compact ? 52 : 83)
+                    .clipShape(RoundedRectangle(cornerRadius: 9))
+                VStack(alignment: .leading, spacing: 5) {
+                    Label("音轨 \(playback.selected + 1) / \(playback.tracks.count)", systemImage: "waveform")
+                        .font(.caption.weight(.medium)).foregroundStyle(.white.opacity(0.8))
+                    Text(track?.title ?? media.title).font(.title3.bold()).lineLimit(2)
+                    if let artist = media.artist { Text(artist).font(.caption) }
+                }
+                Spacer()
+            }
+            if let problem = playback.problem { RetryView(message: problem, action: retry) }
+            else if playback.loading { ProgressView().tint(.white) }
+            else {
+                TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+                    let raw = playback.player.currentTime().seconds
+                    let elapsed = raw.isFinite ? max(0, raw) : 0
+                    let rawDuration = playback.player.currentItem?.duration.seconds ?? 0
+                    let length = rawDuration.isFinite && rawDuration > 0 ? rawDuration : track?.duration ?? 0
+                    let position = min(length, scrubbing ?? elapsed)
+                    VStack(spacing: 5) {
+                        Slider(value: Binding(get: { position }, set: { scrubbing = $0 }), in: 0...max(1, length)) { editing in
+                            if !editing, let target = scrubbing { seek(target); scrubbing = nil }
+                        }.disabled(length <= 0).tint(.white).accessibilityLabel("音轨进度")
+                        HStack { Text(Int(position).clockTime); Spacer(); Text(Int(length).clockTime) }.font(.caption.monospacedDigit())
+                        HStack {
+                            Menu { ForEach([0.75, 1, 1.25, 1.5, 2], id: \.self) { speed in
+                                Button("\(speed.formatted())×") { rate = speed; applySpeed() }
+                            } } label: { Text("\(rate.formatted())×").font(.callout.bold()).frame(minWidth: 38, minHeight: 44) }
+                                .accessibilityLabel("播放速度")
+                            Spacer()
+                            Button { seek(max(0, elapsed - 15)) } label: { Image(systemName: "gobackward.15") }.accessibilityLabel("后退十五秒")
+                            Spacer()
+                            let paused = playback.player.timeControlStatus == .paused
+                            Button {
+                                if paused {
+                                    if length > 0 && elapsed >= length - 0.2 { seek(0) }
+                                    playback.player.play()
+                                } else { playback.player.pause(); playback.save() }
+                            } label: { Image(systemName: paused ? "play.circle.fill" : "pause.circle.fill").font(.system(size: 48)) }
+                                .accessibilityLabel(paused ? "播放音轨" : "暂停音轨")
+                            Spacer()
+                            Button { seek(min(length, elapsed + 15)) } label: { Image(systemName: "goforward.15") }.accessibilityLabel("前进十五秒").disabled(length <= 0)
+                            Spacer()
+                            Button { showLyrics = true } label: { Image(systemName: "text.quote").frame(minWidth: 38, minHeight: 44) }
+                                .accessibilityLabel("字幕").disabled(track?.lyrics == nil).opacity(track?.lyrics == nil ? 0.4 : 1)
+                        }.font(.title3)
+                    }
+                }
+            }
+        }.padding(.horizontal, 20).padding(.vertical, size == .compact ? 7 : 16).foregroundStyle(.white)
+            .background(LinearGradient(colors: [MediaKind.audio.ink, Color(red: 0.17, green: 0.14, blue: 0.24)], startPoint: .topLeading, endPoint: .bottomTrailing))
+            .onAppear { applySpeed() }.onChange(of: playback.selected) { _, _ in scrubbing = nil }
+            .sheet(isPresented: $showLyrics) { TrackLyrics(media: media, playback: playback) }
+    }
+    private func seek(_ seconds: Double) {
+        playback.player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+    private func applySpeed() {
+        playback.player.defaultRate = Float(rate)
+        if playback.player.rate > 0 { playback.player.rate = Float(rate) }
+    }
+}
+
+private struct TrackLyrics: View {
+    struct Line: Decodable { let t: Double; let text: String }
+    struct Lyrics: Decodable { let lines: [Line] }
+    let media: Media
+    @ObservedObject var playback: Playback
+    @EnvironmentObject private var shelf: Shelf
+    @Environment(\.dismiss) private var dismiss
+    @State private var lines: [Line]?
+    @State private var problem: String?
+    @State private var retry = 0
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let problem { RetryView(message: problem) { retry += 1 } }
+                else if let lines, !lines.isEmpty {
+                    List(Array(lines.enumerated()), id: \.offset) { _, line in
+                        Button {
+                            playback.player.seek(to: CMTime(seconds: line.t, preferredTimescale: 600))
+                        } label: {
+                            HStack(alignment: .top) {
+                                Text(Int(line.t).clockTime).font(.caption.monospacedDigit()).foregroundStyle(Color.heAccent)
+                                Text(line.text).foregroundStyle(.primary)
+                            }
+                        }
+                    }.listStyle(.plain)
+                } else if lines != nil { ContentUnavailableView("这条音轨没有字幕", systemImage: "text.quote") }
+                else { ProgressView() }
+            }.navigationTitle("音轨字幕").navigationBarTitleDisplayMode(.inline)
+                .toolbar { Button("完成") { dismiss() } }
+                .task(id: "\(retry)/\(playback.selected)") {
+                    problem = nil; lines = nil
+                    do {
+                        let result = try await shelf.api.get(Lyrics.self, "audio/\(media.id)/track/\(playback.selected + 1)/lyrics")
+                        try Task.checkCancellation(); lines = result.lines
+                    } catch { if !Task.isCancelled { problem = error.localizedDescription } }
+                }
+        }
+    }
 }

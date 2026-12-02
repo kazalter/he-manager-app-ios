@@ -1,9 +1,11 @@
 import SwiftUI
 import ImageIO
+import WebKit
 
 @MainActor
 final class Shelf: ObservableObject {
     let api: API
+    let webStore = WKWebsiteDataStore.nonPersistent()
     let covers = NSCache<NSString, UIImage>()
     @Published var revision = 0
     @Published var syncError: String?
@@ -75,9 +77,9 @@ struct LibraryRoot: View {
     var body: some View {
         TabView {
             BrowseView(favorites: false).tabItem { Label("媒体库", systemImage: "rectangle.stack") }
+            DiscoverView().tabItem { Label("发现", systemImage: "safari") }
             BrowseView(favorites: true).tabItem { Label("收藏", systemImage: "heart") }
-            CreatorsView().tabItem { Label("创作者", systemImage: "person.2") }
-            AccountView(session: session).tabItem { Label("设置", systemImage: "gearshape") }
+            MoreView(session: session).tabItem { Label("更多", systemImage: "ellipsis.circle") }
         }
         .environmentObject(shelf)
         .alert("同步提示", isPresented: Binding(get: { shelf.syncError != nil }, set: { if !$0 { shelf.syncError = nil } })) {
@@ -93,13 +95,13 @@ struct Cover: View {
     @State private var image: UIImage?
     var body: some View {
         ZStack {
-            Color.heAccent.opacity(0.10)
+            LinearGradient(colors: [(kind?.ink ?? .heAccent).opacity(0.64), kind?.ink ?? .heAccent], startPoint: .topLeading, endPoint: .bottomTrailing)
             if let image {
                 GeometryReader { bounds in
                     Image(uiImage: image).resizable().scaledToFill().frame(width: bounds.size.width, height: bounds.size.height).clipped()
                 }
             } else {
-                Image(systemName: kind?.icon ?? "rectangle.stack").font(.largeTitle.weight(.light)).foregroundStyle(Color.heAccent.opacity(0.7))
+                Image(systemName: kind?.icon ?? "rectangle.stack").font(.largeTitle.weight(.light)).foregroundStyle(.white.opacity(0.86))
             }
         }
         .accessibilityHidden(true)
@@ -112,21 +114,26 @@ struct Cover: View {
     }
 }
 
-private enum Sort: String, CaseIterable {
-    case date, opened, title, rating
+enum Sort: String, CaseIterable {
+    case date, opened, title, rating, random
     var label: String {
-        switch self { case .date: "最近入库"; case .opened: "最近打开"; case .title: "标题"; case .rating: "评分" }
+        switch self { case .date: "最近入库"; case .opened: "最近打开"; case .title: "标题"; case .rating: "评分"; case .random: "随机漫游" }
     }
 }
 
-private enum Viewing: String, CaseIterable {
+enum Viewing: String, CaseIterable {
     case all, unviewed, viewing, viewed
     var label: String {
         switch self { case .all: "全部进度"; case .unviewed: "未开始"; case .viewing: "进行中"; case .viewed: "已看完" }
     }
 }
 
-private struct Filter: Equatable {
+struct Filter: Equatable {
+    var source = ""
+    var minRating = 0
+    var include: Set<String> = []
+    var exclude: Set<String> = []
+    var matchAll = true
     var viewing = Viewing.all
     var search = ""
     var kind: MediaKind?
@@ -146,70 +153,126 @@ struct BrowseView: View {
     @State private var generation = UUID()
     private let pageSize = 48
 
+    @AppStorage("galleryColumns") private var columns = 2
+    @AppStorage("galleryRows") private var list = false
+    @State private var filterSheet = false
+    @State private var history: [Media] = []
+    @State private var seed = Int.random(in: 1...999_999)
+    @State private var historyRevision = 0
+    @State private var resumeIndex = 0
+    @State private var loadedFilter: Filter?
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    private var heading: String { favorites ? "收藏" : "媒体库" }
+    private var advancedCount: Int {
+        filter.include.count + filter.exclude.count + (filter.minRating > 0 ? 1 : 0) + (filter.source.isEmpty ? 0 : 1) + (filter.viewing == .all ? 0 : 1)
+    }
+    private var spotlight: Media? {
+        guard !favorites, filter == Filter() else { return nil }
+        return history.first ?? items.first
+    }
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    ScrollView(.horizontal) {
-                        HStack(spacing: 8) {
-                            chip(nil)
-                            ForEach(MediaKind.allCases, id: \.self) { chip($0) }
-                        }.padding(.horizontal)
-                    }.scrollIndicators(.hidden)
+                VStack(alignment: .leading, spacing: 15) {
+                    if let spotlight {
+                        if history.count > 1 {
+                            TabView(selection: $resumeIndex) {
+                                ForEach(Array(history.enumerated()), id: \.element.id) { index, item in
+                                    NavigationLink(value: item.id) { ContinueCard(item: item, continuing: true) }
+                                        .buttonStyle(.plain).tag(index)
+                                }
+                            }.tabViewStyle(.page(indexDisplayMode: .never)).frame(height: 178)
+                                .overlay(alignment: .topTrailing) {
+                                    Text("\(resumeIndex + 1) / \(history.count)").font(.caption2.monospacedDigit().bold())
+                                        .padding(.horizontal, 7).padding(.vertical, 4).foregroundStyle(.white)
+                                        .background(.black.opacity(0.52), in: Capsule()).padding(10).allowsHitTesting(false)
+                                }.padding(.horizontal)
+                        } else {
+                            NavigationLink(value: spotlight.id) {
+                                ContinueCard(item: spotlight, continuing: !history.isEmpty)
+                            }.buttonStyle(.plain).padding(.horizontal).accessibilityIdentifier("spotlight")
+                        }
+                    }
+                    HStack(spacing: 6) {
+                        chip(nil)
+                        ForEach(MediaKind.allCases, id: \.self) { chip($0) }
+                    }.padding(.horizontal)
                     HStack {
-                        if let total { Text("\(total) 部作品").monospacedDigit() }
+                        Text(total.map { "\($0) 部作品" } ?? "作品").font(.headline)
                         Spacer()
-                        Menu {
-                            Picker("阅读与播放进度", selection: $filter.viewing) {
-                                ForEach(Viewing.allCases, id: \.self) { Text($0.label).tag($0) }
-                            }
-                        } label: { Text(filter.viewing.label) }
                         Menu {
                             Picker("排序", selection: $filter.sort) {
                                 ForEach(Sort.allCases, id: \.self) { Text($0.label).tag($0) }
                             }
-                        } label: { Label(filter.sort.label, systemImage: "arrow.up.arrow.down") }
-                    }.font(.subheadline).foregroundStyle(.secondary).padding(.horizontal)
-                    if !items.isEmpty {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 145, maximum: 260), spacing: 14)], alignment: .leading, spacing: 20) {
-                            ForEach(items) { item in
-                                NavigationLink(value: item.id) {
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        Cover(name: item.coverPath, kind: item.kind)
-                                            .aspectRatio(0.80, contentMode: .fit)
-                                            .clipShape(RoundedRectangle(cornerRadius: 9))
-                                            .overlay(alignment: .bottomLeading) {
-                                                if let kind = item.kind {
-                                                    Image(systemName: kind.icon).font(.caption.weight(.semibold))
-                                                        .padding(6).foregroundStyle(.white).background(.black.opacity(0.65), in: Capsule()).padding(6)
-                                                }
-                                            }
-                                        Text(item.title).font(.subheadline.weight(.semibold)).lineLimit(2).multilineTextAlignment(.leading)
-                                        Text(item.caption).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                    }.frame(maxWidth: .infinity, alignment: .leading)
-                                }.buttonStyle(.plain).accessibilityIdentifier("media-\(item.id)")
-                            }
-                        }.padding(.horizontal)
+                            if filter.sort == .random { Button("换一批") { seed = Int.random(in: 1...999_999); Task { await load(reset: true) } } }
+                        } label: { Label(filter.sort.label, systemImage: "arrow.up.arrow.down").font(.subheadline) }
+                        Menu {
+                            Button("紧凑列表") { list = true }
+                            ForEach(1...4, id: \.self) { n in Button("\(n) 列海报") { columns = n; list = false } }
+                        } label: { Image(systemName: list ? "list.bullet" : "square.grid.2x2").frame(width: 36, height: 42) }.accessibilityLabel("显示方式")
+                        Button { filterSheet = true } label: {
+                            Image(systemName: advancedCount > 0 ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                                .font(.title3).frame(width: 36, height: 42)
+                        }.accessibilityLabel("作品筛选")
+                    }.padding(.horizontal)
+                    if advancedCount > 0 {
+                        Button("清除 \(advancedCount) 项筛选") { var clean = Filter(); clean.kind = filter.kind; clean.search = filter.search; clean.sort = filter.sort; filter = clean }
+                            .font(.subheadline).padding(.horizontal)
                     }
+                    let count = list ? 1 : min(6, max(1, columns) + (sizeClass == .regular ? 2 : 0))
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: count), spacing: list ? 4 : 16) {
+                        ForEach(items) { item in
+                            NavigationLink(value: item.id) { GalleryTile(item: item, list: list, wide: filter.kind == .video) }
+                                .buttonStyle(.plain).accessibilityIdentifier("media-\(item.id)")
+                        }
+                    }.padding(.horizontal)
                     if let error {
                         RetryView(message: error) { Task { await load(reset: items.isEmpty) } }
                     } else if busy { ProgressView().frame(maxWidth: .infinity).padding() }
                     else if items.isEmpty {
                         ContentUnavailableView(favorites && filter == Filter() ? "还没有收藏" : "没有找到作品",
                                                systemImage: favorites ? "heart" : "rectangle.stack",
-                                               description: Text(favorites && filter == Filter() ? "在作品详情中点爱心，即可加入收藏。" : "可以试试其他关键词或媒体类型。"))
+                                               description: Text(favorites && filter == Filter() ? "在作品详情中点爱心，即可加入收藏。" : "试试其他关键词或筛选条件。"))
                     }
                     if hasMore && !busy && error == nil {
                         Button("载入更多") { Task { await load(reset: false) } }.frame(maxWidth: .infinity)
                     }
-                }.padding(.vertical, 12)
+                }.padding(.vertical, 8)
+            }.background(Color(.systemGroupedBackground))
+            .navigationTitle(heading).navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .principal) {
+                    HStack(spacing: 7) {
+                        Image("Brand").resizable().frame(width: 24, height: 24).clipShape(RoundedRectangle(cornerRadius: 6)).accessibilityHidden(true)
+                        Text(heading).font(.headline)
+                    }
+                }
             }
-            .navigationTitle(favorites ? "收藏" : "媒体库")
-            .searchable(text: $filter.search, prompt: "搜索标题、作者或标签")
-            .refreshable { await load(reset: true) }
-            .navigationDestination(for: Int.self) { MediaDetail(id: $0) }
-            .task(id: filter) { await load(reset: true, debounce: !filter.search.isEmpty) }
-            .onChange(of: shelf.revision) { _, _ in Task { await load(reset: true) } }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                HStack(spacing: 9) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("搜索标题、作者或标签", text: $filter.search)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled().submitLabel(.search)
+                    if !filter.search.isEmpty {
+                        Button { filter.search = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }.accessibilityLabel("清除搜索")
+                    }
+                }.padding(.horizontal, 12).frame(height: 42)
+                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                    .padding(.horizontal).padding(.vertical, 5).background(Color(.systemGroupedBackground))
+            }.scrollDismissesKeyboard(.interactively)
+            .sheet(isPresented: $filterSheet) { FilterSheet(selection: filter) { filter = $0 } }
+            .refreshable { historyRevision += 1; await load(reset: true) }
+            .navigationDestination(for: Int.self) { id in MediaDetail(id: id, neighbors: items) }
+            .task(id: filter) { if loadedFilter != filter { await load(reset: true, debounce: !filter.search.isEmpty) } }
+            .task(id: historyRevision) {
+                guard !favorites else { return }
+                let recent = try? await shelf.api.get([Media].self, "mobile/media", query: [.init(name: "sort", value: "opened"), .init(name: "view_status", value: "viewing"), .init(name: "limit", value: "8")])
+                if !Task.isCancelled, let recent {
+                    history = recent.filter { $0.lastOpenedAt != nil }
+                    resumeIndex = min(resumeIndex, max(0, history.count - 1))
+                }
+            }
+            .onChange(of: shelf.revision) { _, _ in historyRevision += 1; Task { await load(reset: true) } }
         }
     }
 
@@ -219,7 +282,7 @@ struct BrowseView: View {
         } label: {
             Text(kind?.label ?? "全部").font(.subheadline.weight(.medium))
                 .foregroundStyle(filter.kind == kind ? Color.white : .primary)
-                .padding(.vertical, 8).padding(.horizontal, 15)
+                .frame(maxWidth: .infinity).padding(.vertical, 9)
                 .background(filter.kind == kind ? Color(red: 0.33, green: 0.26, blue: 0.70) : Color(.secondarySystemBackground), in: Capsule())
         }.accessibilityAddTraits(filter.kind == kind ? .isSelected : [])
     }
@@ -229,25 +292,50 @@ struct BrowseView: View {
         let request = UUID()
         generation = request
         let selection = filter
-        if reset { items = []; offset = 0; total = nil; hasMore = false }
+        let retainWindow = reset && selection == loadedFilter
+        let targetCount = retainWindow ? max(pageSize, offset) : pageSize
+        if reset && !retainWindow { items = []; offset = 0; total = nil; hasMore = false; loadedFilter = nil }
         error = nil
         busy = true
         defer { if request == generation { busy = false } }
         do {
             if debounce { try await Task.sleep(for: .milliseconds(300)) }
-            var query = [URLQueryItem(name: "limit", value: String(pageSize)), URLQueryItem(name: "offset", value: String(offset)), URLQueryItem(name: "sort", value: selection.sort.rawValue)]
+            var query = [URLQueryItem(name: "sort", value: selection.sort.rawValue)]
             if let kind = selection.kind { query.append(.init(name: "media_type", value: kind.rawValue)) }
             if selection.viewing != .all { query.append(.init(name: "view_status", value: selection.viewing.rawValue)) }
             if !selection.search.isEmpty { query.append(.init(name: "search", value: selection.search)) }
-            if favorites { query += [.init(name: "favorite", value: "true"), .init(name: "is_missing", value: "false")] }
-            let (data, response) = try await shelf.api.data(favorites ? "media" : "mobile/media", query: query)
-            let page = try shelf.api.decode([Media].self, data)
-            guard request == generation, !Task.isCancelled else { return }
-            total = response.value(forHTTPHeaderField: "X-Total-Count").flatMap(Int.init)
-            var known = Set(items.map(\.id))
-            items += page.filter { known.insert($0.id).inserted }
-            offset += page.count
-            hasMore = !page.isEmpty && (total.map { offset < $0 } ?? (page.count == pageSize))
+            if favorites { query.append(.init(name: "favorite", value: "true")) }
+            query.append(.init(name: "is_missing", value: "false"))
+            if !selection.source.isEmpty { query.append(.init(name: "source_site", value: selection.source)) }
+            if selection.minRating > 0 { query.append(.init(name: "min_rating", value: String(selection.minRating))) }
+            if !selection.include.isEmpty {
+                query.append(.init(name: "tags", value: selection.include.sorted().joined(separator: ",")))
+                query.append(.init(name: "tag_mode", value: selection.matchAll ? "all" : "any"))
+            }
+            if !selection.exclude.isEmpty { query.append(.init(name: "exclude_tags", value: selection.exclude.sorted().joined(separator: ","))) }
+            if selection.sort == .random { query.append(.init(name: "seed", value: String(seed))) }
+            var cursor = reset ? 0 : offset
+            var collected = reset ? [] : items
+            var known = Set(collected.map(\.id))
+            var filteredTotal: Int?
+            var more = true
+            let end = cursor + targetCount
+            while more && cursor < end {
+                let limit = min(200, end - cursor)
+                let pagination = [URLQueryItem(name: "offset", value: String(cursor)), URLQueryItem(name: "limit", value: String(limit))]
+                let (data, response) = try await shelf.api.data("media", query: query + pagination)
+                guard request == generation, !Task.isCancelled else { return }
+                let page = try shelf.api.decode([Media].self, data)
+                filteredTotal = response.value(forHTTPHeaderField: "X-Total-Count").flatMap(Int.init)
+                collected += page.filter { known.insert($0.id).inserted }
+                cursor += page.count
+                more = !page.isEmpty && (filteredTotal.map { cursor < $0 } ?? (page.count == limit))
+            }
+            items = collected
+            loadedFilter = selection
+            total = filteredTotal
+            offset = cursor
+            hasMore = more
         } catch {
             if request == generation && !Task.isCancelled { self.error = error.localizedDescription }
         }
@@ -262,35 +350,5 @@ struct RetryView: View {
             Text(message).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
             Button("重试", action: action).buttonStyle(.bordered)
         }.padding().frame(maxWidth: .infinity)
-    }
-}
-
-private struct AccountView: View {
-    let session: LoginSession
-    @EnvironmentObject private var connection: Connection
-    @State private var confirm = false
-    private var webURL: URL? {
-        var parts = URLComponents(url: session.base, resolvingAgainstBaseURL: false)
-        if parts?.port == 8010 { parts?.port = 8011 }
-        return parts?.url
-    }
-    var body: some View {
-        NavigationStack {
-            List {
-                Section("当前账号") {
-                    LabeledContent("用户名", value: session.account.username)
-                    LabeledContent("权限", value: session.account.isAdmin ? "管理员" : "用户")
-                }
-                Section("服务器") {
-                    Text(session.base.absoluteString).textSelection(.enabled)
-                    if let webURL { Link(destination: webURL) { Label("打开网页版管理工具", systemImage: "safari") } }
-                }
-                Button("退出登录", role: .destructive) { confirm = true }
-            }.navigationTitle("设置")
-            .alert("退出当前账号？", isPresented: $confirm) {
-                Button("取消", role: .cancel) {}
-                Button("退出登录", role: .destructive) { connection.disconnect() }
-            }
-        }
     }
 }

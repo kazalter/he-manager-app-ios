@@ -37,6 +37,8 @@ struct Media: Decodable, Identifiable {
     let tags: [Tag]
     let viewStatus: String
     let rating: Int
+    let sourceSite: String?
+    let lastOpenedAt: String?
     let fileSize: Int64
     var kind: MediaKind? { MediaKind(rawValue: mediaType) }
     var caption: String {

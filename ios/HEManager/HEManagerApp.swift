@@ -30,6 +30,7 @@ final class Connection: ObservableObject {
 @main
 struct HEManagerApp: App {
     @StateObject private var connection = Connection()
+    @AppStorage("appearance") private var appearance = "system"
     var body: some Scene {
         WindowGroup {
             Group {
@@ -39,6 +40,7 @@ struct HEManagerApp: App {
                     SignInView()
                 }
             }
+            .preferredColorScheme(appearance == "dark" ? .dark : appearance == "light" ? .light : nil)
             .environmentObject(connection)
             .tint(Color.heAccent)
             .onReceive(NotificationCenter.default.publisher(for: API.expired)) { notice in
@@ -59,7 +61,7 @@ extension Color {
 
 struct SignInView: View {
     @EnvironmentObject private var connection: Connection
-    @State private var address = UserDefaults.standard.string(forKey: "lastServer") ?? "http://192.168.0.101:8010"
+    @State private var address = UserDefaults.standard.string(forKey: "lastServer") ?? "http://192.168.0.101:8011"
     @State private var verified: URL?
     @State private var bootstrap = false
     @State private var username = ""
@@ -69,12 +71,7 @@ struct SignInView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
-                VStack(alignment: .leading, spacing: 14) {
-                    Image("Brand").resizable().frame(width: 62, height: 62).accessibilityHidden(true)
-                    Text("HE Manager").font(.custom("Geist-Bold", size: 38, relativeTo: .largeTitle)).tracking(-1.6)
-                    Text(verified == nil ? "连接你的媒体库" : bootstrap ? "创建第一个管理员账号" : "登录你的媒体库")
-                        .font(.title3).foregroundStyle(.secondary)
-                }
+                WelcomeSleeve(subtitle: verified == nil ? "连接你的媒体库" : bootstrap ? "创建第一个管理员账号" : "登录你的媒体库")
                 VStack(alignment: .leading, spacing: 12) {
                     if let verified {
                         Label(verified.absoluteString, systemImage: "server.rack").font(.subheadline).foregroundStyle(.secondary)
@@ -87,7 +84,7 @@ struct SignInView: View {
                             .onSubmit { submit() }
                     } else {
                         Text("服务器地址").font(.headline)
-                        TextField("http://服务器地址:8010", text: $address)
+                        TextField("http://服务器地址:8011", text: $address)
                             .keyboardType(.URL).textContentType(.URL).accessibilityIdentifier("address").fieldStyle().onSubmit { submit() }
                     }
                     if let problem { Text(problem).font(.callout).foregroundStyle(.red).accessibilityIdentifier("problem") }
@@ -99,9 +96,9 @@ struct SignInView: View {
                     }.buttonStyle(.borderedProminent).disabled(busy || (verified != nil && (username.isEmpty || password.isEmpty)))
                         .accessibilityIdentifier("submit")
                 }.disabled(busy)
-            }.frame(maxWidth: 430).padding(.horizontal, 28).padding(.top, 56).padding(.bottom, 24)
+            }.frame(maxWidth: 430).padding(.horizontal, 20).padding(.top, 32).padding(.bottom, 24)
             .frame(maxWidth: .infinity)
-        }.scrollDismissesKeyboard(.interactively)
+        }.background(Color(.systemGroupedBackground)).scrollDismissesKeyboard(.interactively)
     }
     private func submit() {
         guard !busy else { return }
@@ -130,6 +127,6 @@ struct SignInView: View {
 private extension View {
     func fieldStyle() -> some View {
         self.textInputAutocapitalization(.never).autocorrectionDisabled().padding(14)
-            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
     }
 }

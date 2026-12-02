@@ -1,10 +1,14 @@
 import SwiftUI
 
-private struct Pages: Decodable { let totalPages: Int }
+private struct Pages: Decodable { let totalPages: Int; let pageDimensions: [[Int]?]? }
 
 struct ReaderView: View {
     let media: Media
     @EnvironmentObject private var shelf: Shelf
+    @AppStorage("readAsStrip") private var strip = false
+    @State private var dimensions: [[Int]?] = []
+    @State private var jump = 0
+    @State private var jumpRevision = 0
     @State private var count: Int?
     @State private var page = 0
     @State private var image: UIImage?
@@ -16,7 +20,12 @@ struct ReaderView: View {
             ZStack {
                 Color.black
                 if let problem { RetryView(message: problem) { if count == nil { revision += 1 } else { retry += 1 } }.preferredColorScheme(.dark) }
-                else if let image {
+                else if strip, media.kind == .manga, let count {
+                    ComicStrip(mediaID: media.id, api: shelf.api, dimensions: dimensions, initial: page, jump: jump, jumpRevision: jumpRevision) { current in
+                        page = current
+                        shelf.savePosition(media.id, current, status: current == count - 1 ? "viewed" : "viewing")
+                    }
+                } else if let image {
                     ZoomCanvas(image: image) { delta in turn(delta) }.id(page)
                         .accessibilityLabel(media.kind == .manga ? "第 \(page + 1) 页" : media.title)
                         .accessibilityIdentifier("readerImage")
@@ -33,7 +42,7 @@ struct ReaderView: View {
                         ForEach(Array(stride(from: 0, to: count, by: 50)), id: \.self) { start in
                             Menu("\(start + 1)–\(min(start + 50, count))") {
                                 ForEach(start..<min(start + 50, count), id: \.self) { n in
-                                    Button("第 \(n + 1) 页") { page = n }
+                                    Button("第 \(n + 1) 页") { go(n) }
                                 }
                             }
                         }
@@ -44,18 +53,31 @@ struct ReaderView: View {
                 }.padding(.horizontal).frame(minHeight: 50)
             }
         }
+        .toolbar {
+            if media.kind == .manga {
+                ToolbarItem(placement: .primaryAction) {
+                    Menu {
+                        Button("单页翻阅") { strip = false }
+                        Button("长条滚动") { strip = true }
+                    } label: { Image(systemName: strip ? "scroll" : "book.pages").accessibilityLabel("阅读方式") }
+                }
+            }
+        }
         .task(id: revision) {
             problem = nil
             do {
                 let current = try await shelf.fetchMedia(media.id, recordOpen: true)
-                let n = media.kind == .manga ? try await shelf.api.get(Pages.self, "mobile/manga/\(media.id)/pages").totalPages : 1
+                let info = media.kind == .manga ? try await shelf.api.get(Pages.self, "manga/\(media.id)/pages", query: [.init(name: "include_dimensions", value: "true")]) : nil
+                let n = info?.totalPages ?? 1
+                dimensions = info?.pageDimensions?.count == n ? (info?.pageDimensions ?? []) : Array(repeating: nil, count: n)
                 guard n > 0 else { throw ServerError("这部作品没有可读取的页面。") }
                 page = min(max(0, current.progress), n - 1)
+                jump = page
                 count = n
             } catch { if !Task.isCancelled { problem = error.localizedDescription } }
         }
-        .task(id: "\(count ?? -1)/\(page)/\(retry)") {
-            guard let count else { return }
+        .task(id: "\(count ?? -1)/\(page)/\(retry)/\(strip)") {
+            guard let count, !(strip && media.kind == .manga) else { return }
             image = nil
             problem = nil
             do {
@@ -70,7 +92,11 @@ struct ReaderView: View {
             } catch { if !Task.isCancelled { problem = error.localizedDescription } }
         }
     }
-    private func turn(_ delta: Int) { page = min(max(0, page + delta), max(0, (count ?? 1) - 1)) }
+    private func turn(_ delta: Int) { go(min(max(0, page + delta), max(0, (count ?? 1) - 1))) }
+    private func go(_ target: Int) {
+        if strip { jump = target; jumpRevision += 1 }
+        else { page = target }
+    }
 }
 
 private struct ZoomCanvas: UIViewRepresentable {
@@ -81,6 +107,7 @@ private struct ZoomCanvas: UIViewRepresentable {
         let scroll = UIScrollView()
         scroll.minimumZoomScale = 1
         scroll.maximumZoomScale = 5
+        scroll.bouncesZoom = false
         scroll.delegate = context.coordinator
         let view = context.coordinator.picture
         view.image = image

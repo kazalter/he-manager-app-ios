@@ -16,7 +16,7 @@ struct CreatorsView: View {
     @State private var busy = false
     @State private var retry = 0
     var body: some View {
-        NavigationStack {
+        Group {
             List(creators) { creator in
                 NavigationLink {
                     CreatorWorks(creator: creator)
