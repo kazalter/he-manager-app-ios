@@ -147,3 +147,166 @@ struct WelcomeSleeve: View {
         }.frame(minHeight: 196).clipShape(RoundedRectangle(cornerRadius: 20))
     }
 }
+
+enum CollectionDisplayMode: String, CaseIterable, Identifiable {
+    case list
+    case grid1
+    case grid2
+    case grid3
+    case grid4
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .list: "详细列表"
+        case .grid1: "1 列大图"
+        case .grid2: "2 列网格"
+        case .grid3: "3 列网格"
+        case .grid4: "4 列网格"
+        }
+    }
+
+    var isList: Bool { self == .list }
+
+    var baseColumns: Int {
+        switch self {
+        case .list, .grid1: 1
+        case .grid2: 2
+        case .grid3: 3
+        case .grid4: 4
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .list: "list.bullet"
+        case .grid1: "rectangle.grid.1x2"
+        case .grid2, .grid3, .grid4: "square.grid.2x2"
+        }
+    }
+
+    func gridColumns(for sizeClass: UserInterfaceSizeClass?) -> Int {
+        isList ? 1 : min(6, baseColumns + (sizeClass == .regular ? 2 : 0))
+    }
+}
+
+struct DisplayModeMenu: View {
+    @Binding var mode: CollectionDisplayMode
+    var accessibilityID: String = "display-mode-menu"
+
+    var body: some View {
+        Menu {
+            ForEach(CollectionDisplayMode.allCases) { option in
+                Button {
+                    mode = option
+                } label: {
+                    if mode == option {
+                        Label(option.label, systemImage: "checkmark")
+                    } else {
+                        Text(option.label)
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: mode.icon)
+                .font(.subheadline.weight(.medium))
+                .frame(width: 34, height: 34)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("显示方式")
+        .accessibilityIdentifier(accessibilityID)
+    }
+}
+
+struct PaginationBar: View {
+    let currentPage: Int
+    let totalPages: Int
+    let hasMore: Bool
+    let busy: Bool
+    let onSelectPage: (Int) -> Void
+
+    @State private var showingPageInput = false
+    @State private var pageInput = ""
+
+    private var canGoPrev: Bool { currentPage > 1 && !busy }
+    private var canGoNext: Bool { (hasMore || currentPage < totalPages) && !busy }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Button {
+                onSelectPage(max(1, currentPage - 1))
+            } label: {
+                Label("上一页", systemImage: "chevron.left")
+                    .font(.subheadline.weight(.medium))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(Color(.secondarySystemGroupedBackground), in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(!canGoPrev)
+            .opacity(canGoPrev ? 1 : 0.42)
+            .accessibilityIdentifier("pagination-prev")
+
+            Spacer(minLength: 4)
+
+            Button {
+                pageInput = "\(currentPage)"
+                showingPageInput = true
+            } label: {
+                HStack(spacing: 4) {
+                    Text("第 \(currentPage) / \(max(1, totalPages)) 页")
+                        .font(.subheadline.weight(.semibold))
+                        .monospacedDigit()
+                    if totalPages > 1 {
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(Color(.secondarySystemGroupedBackground), in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(busy || totalPages <= 1)
+            .accessibilityIdentifier("pagination-jump")
+
+            Spacer(minLength: 4)
+
+            Button {
+                onSelectPage(currentPage + 1)
+            } label: {
+                HStack(spacing: 4) {
+                    Text("下一页")
+                    Image(systemName: "chevron.right")
+                }
+                .font(.subheadline.weight(.medium))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Color(.secondarySystemGroupedBackground), in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(!canGoNext)
+            .opacity(canGoNext ? 1 : 0.42)
+            .accessibilityIdentifier("pagination-next")
+        }
+        .padding(.horizontal)
+        .padding(.top, 4)
+        .alert("跳转到指定页", isPresented: $showingPageInput) {
+            TextField("1–\(max(1, totalPages))", text: $pageInput)
+                .keyboardType(.numberPad)
+            Button("取消", role: .cancel) {}
+            Button("跳转") {
+                if let typed = Int(pageInput.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                    let clamped = min(max(1, typed), max(1, totalPages))
+                    if clamped != currentPage {
+                        onSelectPage(clamped)
+                    }
+                }
+            }
+        } message: {
+            Text("请输入 1 到 \(max(1, totalPages)) 之间的页码。")
+        }
+    }
+}

@@ -9,6 +9,12 @@ struct ReaderView: View {
     let media: Media
     var initialPage: Int? = nil
     var positionText: String? = nil
+    var safeInsets: EdgeInsets = .init()
+    var imageStrip: Binding<Bool>? = nil
+    var previousBookTitle: String? = nil
+    var nextBookTitle: String? = nil
+    var bookPositionText: String? = nil
+    var onStepBook: ((Int) -> Void)? = nil
     var onClose: (() -> Void)? = nil
     var onChromeChange: ((Bool) -> Void)? = nil
     var onZoomChange: ((Bool) -> Void)? = nil
@@ -39,7 +45,12 @@ struct ReaderView: View {
     private var topPillText: String? {
         if isBook {
             guard let count else { return nil }
-            return "第 \(page + 1) / \(count) 页"
+            let displayPage = min(page + 1, count)
+            let label = "第 \(displayPage) / \(count) 页"
+            if let bookPositionText, !bookPositionText.isEmpty {
+                return "\(label) · \(bookPositionText)"
+            }
+            return label
         }
         guard let positionText, !positionText.isEmpty else { return nil }
         return positionText
@@ -52,17 +63,22 @@ struct ReaderView: View {
             (isBook ? Color.black : Color.clear).ignoresSafeArea()
             if let bookProblem {
                 RetryView(message: bookProblem) { revision += 1 }
+                    .padding(safeInsets)
                     .environment(\.colorScheme, .dark)
             } else if stripActive, count != nil {
                 ComicStrip(
-                    mediaID: media.id,
+                    source: .manga(mediaID: media.id),
                     api: shelf.api,
                     dimensions: dimensions,
-                    initial: page,
+                    initial: min(page, max(0, (count ?? 1) - 1)),
                     jump: jump,
                     jumpRevision: jumpRevision,
+                    hasMoreBottom: nextBookTitle != nil && onStepBook != nil,
+                    bottomPullPrompt: nextBookTitle.map { "继续上拉阅读下一部：\($0)" },
+                    bottomPullReadyPrompt: nextBookTitle.map { "松手切换下一部：\($0)" },
                     onPage: { current in page = current },
-                    onTapChrome: toggleChrome
+                    onTapChrome: toggleChrome,
+                    onPullBottomTrigger: nextBookTitle != nil ? { onStepBook?(1) } : nil
                 )
                 .ignoresSafeArea()
             } else if isBook, let count {
@@ -74,6 +90,7 @@ struct ReaderView: View {
                     .overlay { ProgressView().tint(.white) }
             } else if let pageProblem, pageProblem.page == page {
                 RetryView(message: pageProblem.message) { retry += 1 }
+                    .padding(safeInsets)
                     .environment(\.colorScheme, .dark)
             } else if let image = displayed?.image {
                 ZoomCanvas(
@@ -104,10 +121,23 @@ struct ReaderView: View {
         }
         .overlay(alignment: .bottom) {
             if showChrome, let count, isBook {
-                bottomOverlay(count: count)
-                    .transition(.opacity)
+                ReaderPageBar(
+                    currentPage: min(page, max(0, count - 1)),
+                    count: count,
+                    rightToLeft: rightToLeft && !stripActive,
+                    safeInsets: safeInsets,
+                    scrubbingPage: $scrubbingPage,
+                    onStep: { turn($0) },
+                    onJump: { go($0) },
+                    onRequestInput: { activePage in
+                        pageInputText = "\(activePage + 1)"
+                        showingPageInput = true
+                    }
+                )
+                .transition(.opacity)
             }
         }
+        .ignoresSafeArea()
         .environment(\.colorScheme, .dark)
         .toolbar(.hidden, for: .navigationBar)
         .onAppear { onChromeChange?(showChrome) }
@@ -145,36 +175,13 @@ struct ReaderView: View {
     }
 
     private var topOverlay: some View {
-        HStack(spacing: 12) {
-            Button {
+        ReaderTopBar(
+            pillText: topPillText,
+            safeInsets: safeInsets,
+            onClose: {
                 if let onClose { onClose() } else { dismiss() }
-            } label: {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 40, height: 40)
-                    .background(frostedCircle)
-                    .contentShape(Circle())
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("closeViewer")
-            .accessibilityLabel("返回")
-
-            Spacer(minLength: 8)
-
-            if let pillText = topPillText {
-                Text(pillText)
-                    .font(.subheadline.weight(.medium))
-                    .monospacedDigit()
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(frostedCapsule)
-            }
-
-            Spacer(minLength: 8)
-
+        ) {
             if isBook {
                 Menu {
                     Button { strip = false } label: {
@@ -186,124 +193,38 @@ struct ReaderView: View {
                         else { Text("长条滚动") }
                     }
                     Toggle("从右往左翻页", isOn: $rightToLeft)
+                    if previousBookTitle != nil || nextBookTitle != nil {
+                        Divider()
+                        if let previousBookTitle {
+                            Button { onStepBook?(-1) } label: {
+                                Label("上一部：\(previousBookTitle)", systemImage: "chevron.backward.circle")
+                            }
+                            .accessibilityIdentifier("reader-prev-book")
+                        }
+                        if let nextBookTitle {
+                            Button { onStepBook?(1) } label: {
+                                Label("下一部：\(nextBookTitle)", systemImage: "chevron.forward.circle")
+                            }
+                            .accessibilityIdentifier("reader-next-book-menu")
+                        }
+                    }
                 } label: {
                     Image(systemName: stripActive ? "scroll" : "book.pages")
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(.white)
                         .frame(width: 40, height: 40)
-                        .background(frostedCircle)
+                        .background(ReaderChromeStyle.frostedCircle)
                         .contentShape(Circle())
                 }
                 .accessibilityLabel("阅读方式")
+            } else if let imageStrip {
+                ImageReadingModeMenu(readAsStrip: imageStrip)
             } else {
                 Color.clear
                     .frame(width: 40, height: 40)
                     .accessibilityHidden(true)
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
-        .padding(.bottom, 18)
-        .background(alignment: .top) {
-            LinearGradient(
-                colors: [.black.opacity(0.65), .black.opacity(0.25), .clear],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .ignoresSafeArea(edges: .top)
-            .allowsHitTesting(false)
-        }
-    }
-
-    private func bottomOverlay(count: Int) -> some View {
-        let activePage = scrubbingPage.map { Int($0.rounded()) } ?? page
-        return VStack(spacing: 4) {
-            HStack(spacing: 8) {
-                pageButton(step: rightToLeft && !stripActive ? 1 : -1, icon: "chevron.left", count: count)
-                if count > 1 {
-                    Slider(
-                        value: Binding(
-                            get: { Double(min(max(0, activePage), count - 1)) },
-                            set: { scrubbingPage = $0 }
-                        ),
-                        in: 0...Double(count - 1),
-                        step: 1
-                    ) { editing in
-                        if !editing, let target = scrubbingPage {
-                            scrubbingPage = nil
-                            go(min(max(0, Int(target.rounded())), count - 1))
-                        }
-                    }
-                    .tint(.white)
-                    .environment(\.layoutDirection, rightToLeft && !stripActive ? .rightToLeft : .leftToRight)
-                    .accessibilityIdentifier("reader-page-slider")
-                    .accessibilityLabel("页码进度")
-                } else {
-                    Spacer(minLength: 0)
-                }
-                pageButton(step: rightToLeft && !stripActive ? -1 : 1, icon: "chevron.right", count: count)
-            }
-            Button {
-                pageInputText = "\(activePage + 1)"
-                showingPageInput = true
-            } label: {
-                HStack(spacing: 5) {
-                    Text("\(activePage + 1) / \(count)")
-                        .font(.subheadline.weight(.semibold))
-                        .monospacedDigit()
-                    Image(systemName: "pencil")
-                        .font(.caption2.weight(.semibold))
-                        .opacity(0.75)
-                }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 6)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("reader-page-input")
-            .accessibilityLabel("选择页码")
-            .accessibilityHint("点击输入页码跳转")
-        }
-        .padding(.horizontal, 12)
-        .padding(.top, 6)
-        .padding(.bottom, 8)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(.ultraThinMaterial)
-                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.black.opacity(0.36)))
-                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
-        )
-        .padding(.horizontal, 16)
-        .padding(.bottom, 12)
-    }
-
-    private func pageButton(step: Int, icon: String, count: Int) -> some View {
-        let enabled = (0..<count).contains(page + step)
-        return Button { turn(step) } label: {
-            Image(systemName: icon)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(enabled ? .white : .white.opacity(0.32))
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(!enabled)
-        .accessibilityLabel(step < 0 ? "上一页" : "下一页")
-    }
-
-    private var frostedCircle: some View {
-        Circle()
-            .fill(.ultraThinMaterial)
-            .overlay(Circle().fill(Color.black.opacity(0.32)))
-            .overlay(Circle().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
-    }
-
-    private var frostedCapsule: some View {
-        Capsule()
-            .fill(.ultraThinMaterial)
-            .overlay(Capsule().fill(Color.black.opacity(0.32)))
-            .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
     }
 
     private func toggleChrome() {
@@ -366,24 +287,36 @@ struct ReaderView: View {
 
     private func bookPager(count: Int) -> some View {
         // Reversing the order makes the pager read right to left: the next page sits on the left.
-        let order = rightToLeft ? Array((0..<count).reversed()) : Array(0..<count)
+        let baseOrder = Array(0..<count) + (nextBookTitle != nil ? [count] : [])
+        let order = rightToLeft ? Array(baseOrder.reversed()) : baseOrder
         return TabView(selection: $page) {
             // Every page keeps the same view identity and structure. The pager is lazy, so only pages
             // near the screen exist; swapping placeholders in and out as `page` changes would reshape
             // the pager mid-swipe and make it skip a page.
             ForEach(order, id: \.self) { n in
-                BookPage(
-                    index: n,
-                    mediaID: media.id,
-                    api: shelf.api,
-                    images: images,
-                    rightToLeft: rightToLeft,
-                    isCurrent: n == page,
-                    move: turn,
-                    toggleChrome: toggleChrome,
-                    onZoomChange: n == page ? onZoomChange : nil
-                )
-                .tag(n)
+                if n == count {
+                    BookEndTransitionPage(
+                        nextTitle: nextBookTitle ?? "",
+                        safeInsets: safeInsets,
+                        onContinue: { onStepBook?(1) },
+                        onBackToLastPage: { go(count - 1) },
+                        onTapChrome: toggleChrome
+                    )
+                    .tag(n)
+                } else {
+                    BookPage(
+                        index: n,
+                        mediaID: media.id,
+                        api: shelf.api,
+                        images: images,
+                        rightToLeft: rightToLeft,
+                        isCurrent: n == page,
+                        move: turn,
+                        toggleChrome: toggleChrome,
+                        onZoomChange: n == page ? onZoomChange : nil
+                    )
+                    .tag(n)
+                }
             }
         }
         .tabViewStyle(.page(indexDisplayMode: .never))
@@ -394,7 +327,12 @@ struct ReaderView: View {
     }
 
     private func turn(_ delta: Int) {
-        guard let count, (0..<count).contains(page + delta) else { return }
+        guard let count else { return }
+        if page == count, delta == -1 {
+            withAnimation(.easeInOut(duration: 0.28)) { page = count - 1 }
+            return
+        }
+        guard (0..<count).contains(page + delta) else { return }
         if stripActive {
             go(page + delta)
         } else {
@@ -410,6 +348,372 @@ struct ReaderView: View {
             jump = target
             jumpRevision += 1
         }
+    }
+}
+
+struct ImageStripView: View {
+    let items: [Media]
+    @Binding var index: Int
+    @Binding var readAsStrip: Bool
+    var positionText: String? = nil
+    var safeInsets: EdgeInsets = .init()
+    var hasMoreBefore: Bool = false
+    var loadingBefore: Bool = false
+    var loadingAfter: Bool = false
+    var onLoadBefore: (() -> Void)? = nil
+    var onNearEnd: (() -> Void)? = nil
+    let onClose: () -> Void
+    var onChromeChange: ((Bool) -> Void)? = nil
+
+    @EnvironmentObject private var shelf: Shelf
+    @State private var jump: Int
+    @State private var jumpRevision = 0
+    @State private var scrubbingIndex: Double?
+    @State private var showingIndexInput = false
+    @State private var indexInputText = ""
+    @State private var chromeVisible = false
+    @State private var recordedIDs: Set<Int> = []
+
+    init(
+        items: [Media],
+        index: Binding<Int>,
+        readAsStrip: Binding<Bool>,
+        positionText: String? = nil,
+        safeInsets: EdgeInsets = .init(),
+        hasMoreBefore: Bool = false,
+        loadingBefore: Bool = false,
+        loadingAfter: Bool = false,
+        onLoadBefore: (() -> Void)? = nil,
+        onNearEnd: (() -> Void)? = nil,
+        onClose: @escaping () -> Void,
+        onChromeChange: ((Bool) -> Void)? = nil
+    ) {
+        self.items = items
+        self._index = index
+        self._readAsStrip = readAsStrip
+        self.positionText = positionText
+        self.safeInsets = safeInsets
+        self.hasMoreBefore = hasMoreBefore
+        self.loadingBefore = loadingBefore
+        self.loadingAfter = loadingAfter
+        self.onLoadBefore = onLoadBefore
+        self.onNearEnd = onNearEnd
+        self.onClose = onClose
+        self.onChromeChange = onChromeChange
+        self._jump = State(initialValue: index.wrappedValue)
+    }
+
+    private var imageDimensions: [[Int]?] {
+        items.map { item in
+            if let width = item.width, let height = item.height, width > 0, height > 0 {
+                return [width, height]
+            }
+            return nil
+        }
+    }
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if !items.isEmpty {
+                ComicStrip(
+                    source: .images(mediaIDs: items.map(\.id)),
+                    api: shelf.api,
+                    dimensions: imageDimensions,
+                    initial: index,
+                    jump: jump,
+                    jumpRevision: jumpRevision,
+                    itemSpacing: 4,
+                    isLoadingBottom: loadingAfter,
+                    bottomLoadingPrompt: "正在载入下一页图片…",
+                    onPage: { current in
+                        if items.indices.contains(current), index != current {
+                            index = current
+                        }
+                    },
+                    onTapChrome: toggleChrome,
+                    onNearEnd: onNearEnd
+                )
+                .ignoresSafeArea()
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .top) {
+            if chromeVisible {
+                VStack(spacing: 8) {
+                    ReaderTopBar(
+                        pillText: positionText ?? (items.count > 1 ? "\(index + 1) / \(items.count)" : nil),
+                        safeInsets: safeInsets,
+                        onClose: onClose
+                    ) {
+                        ImageReadingModeMenu(readAsStrip: $readAsStrip)
+                    }
+                    if hasMoreBefore, index == 0, let onLoadBefore {
+                        Button {
+                            onLoadBefore()
+                        } label: {
+                            HStack(spacing: 6) {
+                                if loadingBefore {
+                                    ProgressView().controlSize(.small).tint(.white)
+                                } else {
+                                    Image(systemName: "arrow.up.circle")
+                                }
+                                Text(loadingBefore ? "正在载入上一页…" : "载入上一页图片")
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 7)
+                            .background(ReaderChromeStyle.frostedCapsule)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(loadingBefore)
+                    }
+                }
+                .transition(.opacity)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if chromeVisible, items.count > 1 {
+                ReaderPageBar(
+                    currentPage: index,
+                    count: items.count,
+                    rightToLeft: false,
+                    safeInsets: safeInsets,
+                    scrubbingPage: $scrubbingIndex,
+                    onStep: { go(index + $0) },
+                    onJump: { go($0) },
+                    onRequestInput: { activeIndex in
+                        indexInputText = "\(activeIndex + 1)"
+                        showingIndexInput = true
+                    }
+                )
+                .transition(.opacity)
+            }
+        }
+        .ignoresSafeArea()
+        .environment(\.colorScheme, .dark)
+        .toolbar(.hidden, for: .navigationBar)
+        .onAppear { onChromeChange?(chromeVisible) }
+        .onChange(of: chromeVisible) { _, visible in onChromeChange?(visible) }
+        .task(id: index) {
+            guard items.indices.contains(index) else { return }
+            let currentID = items[index].id
+            guard !recordedIDs.contains(currentID) else { return }
+            _ = try? await shelf.fetchMedia(currentID, recordOpen: true)
+            guard !Task.isCancelled else { return }
+            _ = try? await shelf.api.patch(currentID, ["view_status": "viewed"])
+            if !Task.isCancelled {
+                recordedIDs.insert(currentID)
+            }
+        }
+        .alert("跳转到指定图片", isPresented: $showingIndexInput) {
+            TextField("1–\(items.count)", text: $indexInputText)
+                .keyboardType(.numberPad)
+            Button("取消", role: .cancel) {}
+            Button("跳转") {
+                if let typed = Int(indexInputText.trimmingCharacters(in: .whitespacesAndNewlines)), !items.isEmpty {
+                    go(min(max(0, typed - 1), items.count - 1))
+                }
+            }
+        } message: {
+            Text("请输入 1 到 \(items.count) 之间的序号。")
+        }
+    }
+
+    private func toggleChrome() {
+        withAnimation(.easeInOut(duration: 0.2)) {
+            chromeVisible.toggle()
+        }
+    }
+
+    private func go(_ target: Int) {
+        guard items.indices.contains(target), target != index else { return }
+        index = target
+        jump = target
+        jumpRevision += 1
+    }
+}
+
+enum ReaderChromeStyle {
+    static var frostedCircle: some View {
+        Circle()
+            .fill(.ultraThinMaterial)
+            .overlay(Circle().fill(Color.black.opacity(0.32)))
+            .overlay(Circle().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
+    }
+
+    static var frostedCapsule: some View {
+        Capsule()
+            .fill(.ultraThinMaterial)
+            .overlay(Capsule().fill(Color.black.opacity(0.32)))
+            .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
+    }
+}
+
+struct ReaderTopBar<Trailing: View>: View {
+    let pillText: String?
+    let safeInsets: EdgeInsets
+    let onClose: () -> Void
+    @ViewBuilder let trailing: () -> Trailing
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Button(action: onClose) {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 40, height: 40)
+                    .background(ReaderChromeStyle.frostedCircle)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("closeViewer")
+            .accessibilityLabel("返回")
+
+            Spacer(minLength: 8)
+
+            if let pillText {
+                Text(pillText)
+                    .font(.subheadline.weight(.medium))
+                    .monospacedDigit()
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(ReaderChromeStyle.frostedCapsule)
+            }
+
+            Spacer(minLength: 8)
+
+            trailing()
+        }
+        .padding(.leading, 16 + safeInsets.leading)
+        .padding(.trailing, 16 + safeInsets.trailing)
+        .padding(.top, 8 + safeInsets.top)
+        .padding(.bottom, 18)
+        .background(alignment: .top) {
+            LinearGradient(
+                colors: [.black.opacity(0.65), .black.opacity(0.25), .clear],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea(edges: .top)
+            .allowsHitTesting(false)
+        }
+    }
+}
+
+struct ImageReadingModeMenu: View {
+    @Binding var readAsStrip: Bool
+
+    var body: some View {
+        Menu {
+            Button { readAsStrip = false } label: {
+                if !readAsStrip { Label("单页翻阅", systemImage: "checkmark") }
+                else { Text("单页翻阅") }
+            }
+            Button { readAsStrip = true } label: {
+                if readAsStrip { Label("长条滚动", systemImage: "checkmark") }
+                else { Text("长条滚动") }
+            }
+        } label: {
+            Image(systemName: readAsStrip ? "scroll" : "photo")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 40, height: 40)
+                .background(ReaderChromeStyle.frostedCircle)
+                .contentShape(Circle())
+        }
+        .accessibilityLabel("阅读方式")
+    }
+}
+
+struct ReaderPageBar: View {
+    let currentPage: Int
+    let count: Int
+    let rightToLeft: Bool
+    let safeInsets: EdgeInsets
+    @Binding var scrubbingPage: Double?
+    let onStep: (Int) -> Void
+    let onJump: (Int) -> Void
+    let onRequestInput: (Int) -> Void
+
+    var body: some View {
+        let activePage = scrubbingPage.map { Int($0.rounded()) } ?? currentPage
+        VStack(spacing: 4) {
+            HStack(spacing: 8) {
+                stepButton(step: rightToLeft ? 1 : -1, icon: "chevron.left")
+                if count > 1 {
+                    Slider(
+                        value: Binding(
+                            get: { Double(min(max(0, activePage), count - 1)) },
+                            set: { scrubbingPage = $0 }
+                        ),
+                        in: 0...Double(count - 1),
+                        step: 1
+                    ) { editing in
+                        if !editing, let target = scrubbingPage {
+                            scrubbingPage = nil
+                            onJump(min(max(0, Int(target.rounded())), count - 1))
+                        }
+                    }
+                    .tint(.white)
+                    .environment(\.layoutDirection, rightToLeft ? .rightToLeft : .leftToRight)
+                    .accessibilityIdentifier("reader-page-slider")
+                    .accessibilityLabel("页码进度")
+                } else {
+                    Spacer(minLength: 0)
+                }
+                stepButton(step: rightToLeft ? -1 : 1, icon: "chevron.right")
+            }
+            Button {
+                onRequestInput(activePage)
+            } label: {
+                HStack(spacing: 5) {
+                    Text("\(activePage + 1) / \(count)")
+                        .font(.subheadline.weight(.semibold))
+                        .monospacedDigit()
+                    Image(systemName: "pencil")
+                        .font(.caption2.weight(.semibold))
+                        .opacity(0.75)
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("reader-page-input")
+            .accessibilityLabel("选择页码")
+            .accessibilityHint("点击输入页码跳转")
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
+        .padding(.bottom, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(.ultraThinMaterial)
+                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.black.opacity(0.36)))
+                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
+        )
+        .padding(.leading, 16 + safeInsets.leading)
+        .padding(.trailing, 16 + safeInsets.trailing)
+        .padding(.bottom, 12 + safeInsets.bottom)
+    }
+
+    private func stepButton(step: Int, icon: String) -> some View {
+        let enabled = (0..<count).contains(currentPage + step)
+        return Button { onStep(step) } label: {
+            Image(systemName: icon)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(enabled ? .white : .white.opacity(0.32))
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .accessibilityLabel(step < 0 ? "上一页" : "下一页")
     }
 }
 
@@ -538,7 +842,49 @@ private struct BookPage: View {
     }
 }
 
-private struct ZoomCanvas: UIViewRepresentable {
+private struct BookEndTransitionPage: View {
+    let nextTitle: String
+    let safeInsets: EdgeInsets
+    let onContinue: () -> Void
+    let onBackToLastPage: () -> Void
+    let onTapChrome: () -> Void
+
+    var body: some View {
+        ZStack {
+            Color.black
+                .contentShape(Rectangle())
+                .onTapGesture(perform: onTapChrome)
+            VStack(spacing: 16) {
+                Image(systemName: "book.closed.fill")
+                    .font(.system(size: 36))
+                    .foregroundStyle(.white.opacity(0.65))
+                Text("本部漫画已读完")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.72))
+                Text("下一部：\(nextTitle)")
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(3)
+                    .padding(.horizontal, 24)
+                HStack(spacing: 12) {
+                    Button("返回末页", action: onBackToLastPage)
+                        .buttonStyle(.bordered)
+                        .tint(.white)
+                    Button("继续阅读下一部", action: onContinue)
+                        .buttonStyle(.borderedProminent)
+                        .tint(.heAccent)
+                        .accessibilityIdentifier("reader-next-book")
+                }
+                .padding(.top, 4)
+            }
+            .padding(safeInsets)
+        }
+        .ignoresSafeArea()
+    }
+}
+
+struct ZoomCanvas: UIViewRepresentable {
     let image: UIImage
     let canTurn: Bool
     let rightToLeft: Bool

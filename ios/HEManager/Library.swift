@@ -262,6 +262,26 @@ struct Filter: Equatable {
         clean.sort = sort
         return clean
     }
+
+    func apiQueryItems(favorites: Bool, seed: Int) -> [URLQueryItem] {
+        var query = [URLQueryItem(name: "sort", value: sort.rawValue)]
+        if let kind { query.append(.init(name: "media_type", value: kind.rawValue)) }
+        if viewing != .all { query.append(.init(name: "view_status", value: viewing.rawValue)) }
+        let trimmedSearch = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedSearch.isEmpty { query.append(.init(name: "search", value: trimmedSearch)) }
+        if favorites { query.append(.init(name: "favorite", value: "true")) }
+        query.append(.init(name: "is_missing", value: "false"))
+        if !source.isEmpty { query.append(.init(name: "source_site", value: source)) }
+        if minRating > 0 { query.append(.init(name: "min_rating", value: String(minRating))) }
+        if !include.isEmpty {
+            query.append(.init(name: "tags", value: include.sorted().joined(separator: ",")))
+            query.append(.init(name: "tag_mode", value: matchAll ? "all" : "any"))
+        }
+        if !exclude.isEmpty { query.append(.init(name: "exclude_tags", value: exclude.sorted().joined(separator: ","))) }
+        if !tagNamespace.isEmpty { query.append(.init(name: "tag_namespace", value: tagNamespace)) }
+        if sort == .random { query.append(.init(name: "seed", value: String(seed))) }
+        return query
+    }
 }
 
 struct BrowseView: View {
@@ -269,15 +289,14 @@ struct BrowseView: View {
     @EnvironmentObject private var shelf: Shelf
     @State private var path = NavigationPath()
     @State private var items: [Media] = []
-    @State private var offset = 0
+    @State private var currentPage = 1
     @State private var total: Int?
     @State private var hasMore = false
     @State private var busy = false
     @State private var refreshing = false
     @State private var error: String?
-    @State private var failedReset = true
     @State private var generation = UUID()
-    private let pageSize = 48
+    private let pageSize = 36
 
     @AppStorage("galleryColumns") private var columns = 2
     @AppStorage("galleryRows") private var list = false
@@ -302,92 +321,118 @@ struct BrowseView: View {
         }
     }
     private var advancedCount: Int { filter.advancedCount }
+    private var totalPages: Int {
+        if let total {
+            return max(1, (total + pageSize - 1) / pageSize)
+        }
+        return hasMore ? currentPage + 1 : max(1, currentPage)
+    }
     private var spotlight: Media? {
         guard !favorites, filter == Filter() else { return nil }
         return history.first ?? items.first
     }
     var body: some View {
         NavigationStack(path: $path) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 15) {
-                    if let spotlight {
-                        if history.count > 1 {
-                            TabView(selection: $resumeIndex) {
-                                ForEach(Array(history.enumerated()), id: \.element.id) { index, item in
-                                    NavigationLink(value: item.id) { ContinueCard(item: item, continuing: true) }
-                                        .buttonStyle(.plain).tag(index)
-                                }
-                            }.tabViewStyle(.page(indexDisplayMode: .never)).frame(height: 178)
-                                .overlay(alignment: .topTrailing) {
-                                    Text("\(resumeIndex + 1) / \(history.count)").font(.caption2.monospacedDigit().bold())
-                                        .padding(.horizontal, 7).padding(.vertical, 4).foregroundStyle(.white)
-                                        .background(.black.opacity(0.52), in: Capsule()).padding(10).allowsHitTesting(false)
-                                }.padding(.horizontal)
-                        } else {
-                            NavigationLink(value: spotlight.id) {
-                                ContinueCard(item: spotlight, continuing: !history.isEmpty)
-                            }.buttonStyle(.plain).padding(.horizontal).accessibilityIdentifier("spotlight")
-                        }
-                    }
-                    HStack(spacing: 6) {
-                        chip(nil)
-                        ForEach(MediaKind.allCases, id: \.self) { chip($0) }
-                    }.padding(.horizontal)
-                    HStack {
-                        Text(total.map { "\($0) 部作品" } ?? "作品").font(.headline)
-                        Spacer()
-                        Menu {
-                            Picker("排序", selection: filterBinding.sort) {
-                                ForEach(Sort.allCases, id: \.self) { Text($0.label).tag($0) }
+            ScrollViewReader { scrollProxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 15) {
+                        Color.clear.frame(height: 0).id("browse-top")
+                        if let spotlight {
+                            if history.count > 1 {
+                                TabView(selection: $resumeIndex) {
+                                    ForEach(Array(history.enumerated()), id: \.element.id) { index, item in
+                                        NavigationLink(value: item.id) { ContinueCard(item: item, continuing: true) }
+                                            .buttonStyle(.plain).tag(index)
+                                    }
+                                }.tabViewStyle(.page(indexDisplayMode: .never)).frame(height: 178)
+                                    .overlay(alignment: .topTrailing) {
+                                        Text("\(resumeIndex + 1) / \(history.count)").font(.caption2.monospacedDigit().bold())
+                                            .padding(.horizontal, 7).padding(.vertical, 4).foregroundStyle(.white)
+                                            .background(.black.opacity(0.52), in: Capsule()).padding(10).allowsHitTesting(false)
+                                    }.padding(.horizontal)
+                            } else {
+                                NavigationLink(value: spotlight.id) {
+                                    ContinueCard(item: spotlight, continuing: !history.isEmpty)
+                                }.buttonStyle(.plain).padding(.horizontal).accessibilityIdentifier("spotlight")
                             }
-                            if filter.sort == .random {
-                                Button("换一批") {
-                                    seed = Int.random(in: 1...999_999)
-                                    Task { await load(reset: true, preserveWindow: false) }
+                        }
+                        HStack(spacing: 6) {
+                            chip(nil)
+                            ForEach(MediaKind.allCases, id: \.self) { chip($0) }
+                        }.padding(.horizontal)
+                        HStack {
+                            Text(total.map { "\($0) 部作品" } ?? "作品").font(.headline)
+                            Spacer()
+                            Menu {
+                                Picker("排序", selection: filterBinding.sort) {
+                                    ForEach(Sort.allCases, id: \.self) { Text($0.label).tag($0) }
+                                }
+                                if filter.sort == .random {
+                                    Button("换一批") {
+                                        seed = Int.random(in: 1...999_999)
+                                        currentPage = 1
+                                        Task {
+                                            await load(page: 1, preserveContent: false)
+                                            withAnimation(.easeOut(duration: 0.2)) {
+                                                scrollProxy.scrollTo("browse-top", anchor: .top)
+                                            }
+                                        }
+                                    }
+                                }
+                            } label: { Label(filter.sort.label, systemImage: "arrow.up.arrow.down").font(.subheadline) }
+                            Menu {
+                                Button("紧凑列表") { list = true }
+                                ForEach(1...4, id: \.self) { n in Button("\(n) 列海报") { columns = n; list = false } }
+                            } label: {
+                                Image(systemName: list ? "list.bullet" : "square.grid.2x2")
+                                    .frame(width: 36, height: 42)
+                                    .contentShape(Rectangle())
+                            }.accessibilityLabel("显示方式")
+                            Button { filterSheet = true } label: {
+                                Image(systemName: advancedCount > 0 ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                                    .font(.title3).frame(width: 36, height: 42)
+                                    .contentShape(Rectangle())
+                            }.accessibilityLabel("作品筛选")
+                        }.padding(.horizontal).zIndex(2)
+                        if advancedCount > 0 {
+                            Button("清除 \(advancedCount) 项筛选") { filter = filter.clearingAdvanced() }
+                                .font(.subheadline).padding(.horizontal)
+                        }
+                        let count = list ? 1 : min(6, max(1, columns) + (sizeClass == .regular ? 2 : 0))
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: count), spacing: list ? 4 : 16) {
+                            ForEach(items) { item in
+                                NavigationLink(value: item.id) { GalleryTile(item: item, list: list, wide: filter.kind == .video) }
+                                    .buttonStyle(.plain).accessibilityIdentifier("media-\(item.id)")
+                            }
+                        }.padding(.horizontal)
+                        if let error {
+                            RetryView(message: error) { Task { await load(page: currentPage) } }
+                        } else if busy && !refreshing {
+                            ProgressView().frame(maxWidth: .infinity).padding()
+                        } else if items.isEmpty {
+                            ContentUnavailableView(favorites && filter == Filter() ? "还没有收藏" : "没有找到作品",
+                                                   systemImage: favorites ? "heart" : "rectangle.stack",
+                                                   description: Text(favorites && filter == Filter() ? "在作品详情中点爱心，即可加入收藏。" : "试试其他关键词或筛选条件。"))
+                        }
+                        if totalPages > 1 || hasMore || currentPage > 1 {
+                            PaginationBar(
+                                currentPage: currentPage,
+                                totalPages: totalPages,
+                                hasMore: hasMore,
+                                busy: busy
+                            ) { targetPage in
+                                currentPage = targetPage
+                                Task {
+                                    await load(page: targetPage, preserveContent: false)
+                                    withAnimation(.easeOut(duration: 0.2)) {
+                                        scrollProxy.scrollTo("browse-top", anchor: .top)
+                                    }
                                 }
                             }
-                        } label: { Label(filter.sort.label, systemImage: "arrow.up.arrow.down").font(.subheadline) }
-                        Menu {
-                            Button("紧凑列表") { list = true }
-                            ForEach(1...4, id: \.self) { n in Button("\(n) 列海报") { columns = n; list = false } }
-                        } label: {
-                            Image(systemName: list ? "list.bullet" : "square.grid.2x2")
-                                .frame(width: 36, height: 42)
-                                .contentShape(Rectangle())
-                        }.accessibilityLabel("显示方式")
-                        Button { filterSheet = true } label: {
-                            Image(systemName: advancedCount > 0 ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
-                                .font(.title3).frame(width: 36, height: 42)
-                                .contentShape(Rectangle())
-                        }.accessibilityLabel("作品筛选")
-                    }.padding(.horizontal).zIndex(2)
-                    if advancedCount > 0 {
-                        Button("清除 \(advancedCount) 项筛选") { filter = filter.clearingAdvanced() }
-                            .font(.subheadline).padding(.horizontal)
-                    }
-                    let count = list ? 1 : min(6, max(1, columns) + (sizeClass == .regular ? 2 : 0))
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: count), spacing: list ? 4 : 16) {
-                        ForEach(items) { item in
-                            NavigationLink(value: item.id) { GalleryTile(item: item, list: list, wide: filter.kind == .video) }
-                                .buttonStyle(.plain).accessibilityIdentifier("media-\(item.id)")
                         }
-                    }.padding(.horizontal)
-                    if let error {
-                        RetryView(message: error) { Task { await load(reset: failedReset) } }
-                    } else if busy && !refreshing {
-                        ProgressView().frame(maxWidth: .infinity).padding()
-                    } else if items.isEmpty {
-                        ContentUnavailableView(favorites && filter == Filter() ? "还没有收藏" : "没有找到作品",
-                                               systemImage: favorites ? "heart" : "rectangle.stack",
-                                               description: Text(favorites && filter == Filter() ? "在作品详情中点爱心，即可加入收藏。" : "试试其他关键词或筛选条件。"))
-                    }
-                    if hasMore && (!busy || refreshing) && error == nil {
-                        Button("载入更多") { Task { await load(reset: false) } }
-                            .disabled(busy)
-                            .frame(maxWidth: .infinity)
-                    }
-                }.padding(.vertical, 8)
-            }.background(Color(.systemGroupedBackground))
+                    }.padding(.vertical, 8)
+                }.background(Color(.systemGroupedBackground))
+            }
             .navigationTitle(heading).navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if favorites {
@@ -416,11 +461,21 @@ struct BrowseView: View {
             .sheet(isPresented: $filterSheet) { FilterSheet(selection: filter) { filter = $0 } }
             .refreshable {
                 if !favorites { historyRevision += 1 }
-                await load(reset: true)
+                await load(page: currentPage)
             }
             .navigationDestination(for: Int.self) { id in
-                MediaDetail(id: id, neighbors: items)
-                    .toolbar(.visible, for: .navigationBar)
+                MediaDetail(
+                    id: id,
+                    neighbors: items,
+                    feedContext: MediaFeedContext(
+                        favorites: favorites,
+                        filter: filter,
+                        seed: seed,
+                        pageOffset: (currentPage - 1) * pageSize,
+                        pageTotal: total
+                    )
+                )
+                .toolbar(.visible, for: .navigationBar)
             }
             .onChange(of: shelf.libraryJumpRevision) { _, _ in
                 if !favorites { path = NavigationPath() }
@@ -428,7 +483,8 @@ struct BrowseView: View {
             .task(id: filter) {
                 if loadedFilter != filter {
                     let searchChanged = loadedFilter?.search != filter.search
-                    await load(reset: true, debounce: searchChanged && !filter.search.isEmpty)
+                    currentPage = 1
+                    await load(page: 1, debounce: searchChanged && !filter.search.isEmpty, preserveContent: false)
                 }
             }
             .task(id: historyRevision) {
@@ -441,17 +497,17 @@ struct BrowseView: View {
             }
             .onChange(of: shelf.revision) { _, _ in
                 if !favorites { historyRevision += 1 }
-                if loadedFilter != nil { Task { await load(reset: true) } }
+                if loadedFilter != nil { Task { await load(page: currentPage) } }
             }
             .onChange(of: shelf.activeTab) { _, _ in
                 guard isActiveTab, loadedFilter != nil, loadedRevision != shelf.revision else { return }
                 if !favorites { historyRevision += 1 }
-                Task { await load(reset: true) }
+                Task { await load(page: currentPage) }
             }
             .onAppear {
                 guard isActiveTab, loadedFilter != nil, loadedRevision != shelf.revision, !busy else { return }
                 if !favorites { historyRevision += 1 }
-                Task { await load(reset: true) }
+                Task { await load(page: currentPage) }
             }
         }
     }
@@ -467,19 +523,17 @@ struct BrowseView: View {
         }.accessibilityAddTraits(filter.kind == kind ? .isSelected : [])
     }
 
-    @MainActor private func load(reset: Bool, debounce: Bool = false, preserveWindow: Bool = true) async {
-        if !reset && busy { return }
+    @MainActor private func load(page targetPage: Int, debounce: Bool = false, preserveContent: Bool = true) async {
         let request = UUID()
         generation = request
         let selection = filter
         let targetRevision = shelf.revision
-        let retainWindow = reset && preserveWindow && selection == loadedFilter && !items.isEmpty
-        let targetCount = retainWindow ? max(pageSize, offset) : pageSize
-        if reset && !retainWindow { items = []; offset = 0; total = nil; hasMore = false; loadedFilter = nil }
+        let clampedTarget = max(1, targetPage)
+        let keepExisting = preserveContent && selection == loadedFilter && !items.isEmpty
+        if !keepExisting { items = []; hasMore = false }
         error = nil
-        failedReset = reset
         busy = true
-        refreshing = retainWindow
+        refreshing = keepExisting
         defer {
             if request == generation {
                 busy = false
@@ -488,45 +542,33 @@ struct BrowseView: View {
         }
         do {
             if debounce { try await Task.sleep(for: .milliseconds(300)) }
-            var query = [URLQueryItem(name: "sort", value: selection.sort.rawValue)]
-            if let kind = selection.kind { query.append(.init(name: "media_type", value: kind.rawValue)) }
-            if selection.viewing != .all { query.append(.init(name: "view_status", value: selection.viewing.rawValue)) }
-            let trimmedSearch = selection.search.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmedSearch.isEmpty { query.append(.init(name: "search", value: trimmedSearch)) }
-            if favorites { query.append(.init(name: "favorite", value: "true")) }
-            query.append(.init(name: "is_missing", value: "false"))
-            if !selection.source.isEmpty { query.append(.init(name: "source_site", value: selection.source)) }
-            if selection.minRating > 0 { query.append(.init(name: "min_rating", value: String(selection.minRating))) }
-            if !selection.include.isEmpty {
-                query.append(.init(name: "tags", value: selection.include.sorted().joined(separator: ",")))
-                query.append(.init(name: "tag_mode", value: selection.matchAll ? "all" : "any"))
-            }
-            if !selection.exclude.isEmpty { query.append(.init(name: "exclude_tags", value: selection.exclude.sorted().joined(separator: ","))) }
-            if !selection.tagNamespace.isEmpty { query.append(.init(name: "tag_namespace", value: selection.tagNamespace)) }
-            if selection.sort == .random { query.append(.init(name: "seed", value: String(seed))) }
-            var cursor = reset ? 0 : offset
-            var collected = reset ? [] : items
-            var known = Set(collected.map(\.id))
-            var filteredTotal: Int?
-            var more = true
-            let end = cursor + targetCount
-            while more && cursor < end {
-                let limit = min(200, end - cursor)
-                let pagination = [URLQueryItem(name: "offset", value: String(cursor)), URLQueryItem(name: "limit", value: String(limit))]
-                let (data, response) = try await shelf.api.data("media", query: query + pagination)
+            let query = selection.apiQueryItems(favorites: favorites, seed: seed)
+            var resolvedPage = clampedTarget
+            var cursor = (resolvedPage - 1) * pageSize
+            var pagination = [URLQueryItem(name: "offset", value: String(cursor)), URLQueryItem(name: "limit", value: String(pageSize))]
+            var (data, response) = try await shelf.api.data("media", query: query + pagination)
+            guard request == generation, !Task.isCancelled else { return }
+            var decoded = try shelf.api.decode([Media].self, data)
+            var filteredTotal = response.value(forHTTPHeaderField: "X-Total-Count").flatMap(Int.init)
+
+            if decoded.isEmpty, resolvedPage > 1 {
+                let fallbackPage = filteredTotal.map { max(1, ($0 + pageSize - 1) / pageSize) } ?? (resolvedPage - 1)
+                resolvedPage = max(1, min(fallbackPage, resolvedPage - 1))
+                cursor = (resolvedPage - 1) * pageSize
+                pagination = [URLQueryItem(name: "offset", value: String(cursor)), URLQueryItem(name: "limit", value: String(pageSize))]
+                (data, response) = try await shelf.api.data("media", query: query + pagination)
                 guard request == generation, !Task.isCancelled else { return }
-                let page = try shelf.api.decode([Media].self, data)
+                decoded = try shelf.api.decode([Media].self, data)
                 filteredTotal = response.value(forHTTPHeaderField: "X-Total-Count").flatMap(Int.init)
-                collected += page.filter { known.insert($0.id).inserted }
-                cursor += page.count
-                more = !page.isEmpty && (filteredTotal.map { cursor < $0 } ?? (page.count == limit))
             }
-            items = collected
+
+            currentPage = resolvedPage
+            items = decoded
             loadedFilter = selection
             loadedRevision = targetRevision
             total = filteredTotal
-            offset = cursor
-            hasMore = more
+            let endOffset = cursor + decoded.count
+            hasMore = !decoded.isEmpty && (filteredTotal.map { endOffset < $0 } ?? (decoded.count == pageSize))
         } catch {
             if request == generation && !Task.isCancelled { self.error = error.localizedDescription }
         }

@@ -936,6 +936,40 @@ def main(repo, frontend=None):
             db.add(models.Media(id=5, title="Fixture second video", absolute_path=str(second_movie),
                                 relative_path=second_movie.name, extension=".mp4", media_type="video",
                                 cover_path="fixture-2.jpg" if art.is_file() else cover, file_size=second_movie.stat().st_size))
+            extra_images = int(os.environ.get("HE_FIXTURE_EXTRA_IMAGES", "0"))
+            for extra_idx in range(extra_images):
+                extra_pic = root / f"extra-image-{extra_idx + 1}.jpg"
+                shutil.copy(picture, extra_pic)
+                db.add(models.Media(
+                    id=100 + extra_idx,
+                    title=f"Fixture extra image {extra_idx + 1}",
+                    absolute_path=str(extra_pic),
+                    relative_path=extra_pic.name,
+                    extension=".jpg",
+                    media_type="image",
+                    cover_path="fixture-3.jpg" if art.is_file() else cover,
+                    file_size=12345,
+                    width=480,
+                    height=720,
+                    created_at=datetime(2025, 1, 1) + timedelta(minutes=extra_idx),
+                ))
+            extra_manga = int(os.environ.get("HE_FIXTURE_EXTRA_MANGA", "0"))
+            for extra_idx in range(extra_manga):
+                extra_book = root / f"book-extra-{extra_idx}"
+                shutil.copytree(book, extra_book)
+                db.add(models.Media(
+                    id=200 + extra_idx,
+                    title=f"Fixture extra manga {extra_idx + 1}",
+                    absolute_path=str(extra_book),
+                    relative_path=extra_book.name,
+                    extension=".dir",
+                    media_type="manga",
+                    cover_path="fixture-4.jpg" if art.is_file() else cover,
+                    file_size=12345,
+                    artist="Fixture Studio",
+                    page_count=3,
+                    created_at=datetime(2025, 1, 1) + timedelta(minutes=extra_idx),
+                ))
             seed_external_favorites(db, models, root)
             seed_x_import(db, models, root, picture)
             seed_pawchive(db, models, admin.id)

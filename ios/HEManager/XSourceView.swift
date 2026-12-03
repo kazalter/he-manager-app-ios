@@ -17,6 +17,8 @@ struct XSourceView: View {
 
     @EnvironmentObject private var shelf: Shelf
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @AppStorage("xPostsDisplayMode") private var postsDisplayMode: CollectionDisplayMode = .list
 
     @State private var sources: [XImportSource] = []
     @State private var sourceID: Int?
@@ -574,53 +576,75 @@ struct XSourceView: View {
                 }
             }
 
-            ForEach(filteredPosts) { post in
-                if selecting {
-                    Button {
-                        if selectedPostIDs.contains(post.id) {
-                            selectedPostIDs.remove(post.id)
-                        } else {
-                            selectedPostIDs.insert(post.id)
-                        }
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: selectedPostIDs.contains(post.id) ? "checkmark.circle.fill" : "circle")
-                                .font(.title3)
-                                .foregroundStyle(post.canSelectForImport ? Color.heAccent : Color.secondary.opacity(0.4))
-                                .accessibilityHidden(true)
-                            XPostRow(post: post, showExternalLink: false)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!post.canSelectForImport)
-                    .accessibilityAddTraits(selectedPostIDs.contains(post.id) ? .isSelected : [])
-                    .accessibilityIdentifier("x-select-\(post.id)")
-                } else {
-                    HStack(spacing: 8) {
+            if postsDisplayMode.isList {
+                ForEach(filteredPosts) { post in
+                    if selecting {
                         Button {
-                            openedPost = post
+                            if selectedPostIDs.contains(post.id) {
+                                selectedPostIDs.remove(post.id)
+                            } else {
+                                selectedPostIDs.insert(post.id)
+                            }
                         } label: {
-                            HStack(spacing: 8) {
+                            HStack(spacing: 12) {
+                                Image(systemName: selectedPostIDs.contains(post.id) ? "checkmark.circle.fill" : "circle")
+                                    .font(.title3)
+                                    .foregroundStyle(post.canSelectForImport ? Color.heAccent : Color.secondary.opacity(0.4))
+                                    .accessibilityHidden(true)
                                 XPostRow(post: post, showExternalLink: false)
-                                Image(systemName: "chevron.forward")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
                             }
                         }
                         .buttonStyle(.plain)
-                        .accessibilityIdentifier("x-post-\(post.id)")
-
-                        if let webURL = post.webURL {
-                            Link(destination: webURL) {
-                                Image(systemName: "arrow.up.right.square")
-                                    .font(.body)
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 30, height: 30)
+                        .disabled(!post.canSelectForImport)
+                        .accessibilityAddTraits(selectedPostIDs.contains(post.id) ? .isSelected : [])
+                        .accessibilityIdentifier("x-select-\(post.id)")
+                    } else {
+                        HStack(spacing: 8) {
+                            Button {
+                                openedPost = post
+                            } label: {
+                                HStack(spacing: 8) {
+                                    XPostRow(post: post, showExternalLink: false)
+                                    Image(systemName: "chevron.forward")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
                             }
-                            .buttonStyle(.borderless)
-                            .accessibilityLabel("打开原帖 \(post.tweetId)")
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("x-post-\(post.id)")
+
+                            if let webURL = post.webURL {
+                                Link(destination: webURL) {
+                                    Image(systemName: "arrow.up.right.square")
+                                        .font(.body)
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 30, height: 30)
+                                }
+                                .buttonStyle(.borderless)
+                                .accessibilityLabel("打开原帖 \(post.tweetId)")
+                            }
                         }
                     }
+                }
+            } else {
+                let columns = postsDisplayMode.gridColumns(for: sizeClass)
+                let rowCount = (filteredPosts.count + columns - 1) / max(1, columns)
+                ForEach(0..<rowCount, id: \.self) { rowIdx in
+                    let start = rowIdx * columns
+                    let end = min(filteredPosts.count, start + columns)
+                    let rowPosts = Array(filteredPosts[start..<end])
+                    HStack(alignment: .top, spacing: 10) {
+                        ForEach(rowPosts) { post in
+                            xPostGridCell(post)
+                                .frame(maxWidth: .infinity, alignment: .topLeading)
+                        }
+                        if rowPosts.count < columns {
+                            ForEach(0..<(columns - rowPosts.count), id: \.self) { _ in
+                                Color.clear.frame(maxWidth: .infinity)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 3)
                 }
             }
 
@@ -664,7 +688,36 @@ struct XSourceView: View {
                     Text("(\(totalPostsCount))")
                         .monospacedDigit()
                 }
+                Spacer()
+                DisplayModeMenu(mode: $postsDisplayMode, accessibilityID: "x-posts-display-mode")
             }
+        }
+    }
+
+    @ViewBuilder
+    private func xPostGridCell(_ post: XPost) -> some View {
+        if selecting {
+            Button {
+                if selectedPostIDs.contains(post.id) {
+                    selectedPostIDs.remove(post.id)
+                } else {
+                    selectedPostIDs.insert(post.id)
+                }
+            } label: {
+                XPostGridCard(post: post, selectionState: selectedPostIDs.contains(post.id))
+            }
+            .buttonStyle(.borderless)
+            .disabled(!post.canSelectForImport)
+            .accessibilityAddTraits(selectedPostIDs.contains(post.id) ? .isSelected : [])
+            .accessibilityIdentifier("x-select-\(post.id)")
+        } else {
+            Button {
+                openedPost = post
+            } label: {
+                XPostGridCard(post: post, selectionState: nil)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityIdentifier("x-post-\(post.id)")
         }
     }
 
@@ -1169,6 +1222,47 @@ private struct XPostRow: View {
         }
         .padding(.vertical, 3)
         .contentShape(Rectangle())
+    }
+}
+
+private struct XPostGridCard: View {
+    let post: XPost
+    let selectionState: Bool?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 4) {
+                Label(post.statusLabel, systemImage: post.statusIcon)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(xPostStatusColor(post.phase))
+                    .lineLimit(1)
+                Spacer(minLength: 2)
+                if let selected = selectionState {
+                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                        .font(.subheadline)
+                        .foregroundStyle(post.canSelectForImport ? Color.heAccent : Color.secondary.opacity(0.4))
+                }
+            }
+            Text(post.displayHandle)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+            Text(post.displayText)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(3)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Spacer(minLength: 0)
+            if post.mediaCount > 0 {
+                Label("\(post.mediaCount) 个媒体", systemImage: "photo.on.rectangle")
+                    .font(.caption2)
+                    .foregroundStyle(Color.heAccent)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, minHeight: 112, alignment: .topLeading)
+        .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+        .contentShape(RoundedRectangle(cornerRadius: 10))
     }
 }
 

@@ -204,7 +204,9 @@ private enum PawchiveTab: String, CaseIterable, Identifiable {
 
 struct PawchiveView: View {
     @EnvironmentObject private var shelf: Shelf
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @StateObject private var store = PawchiveStore()
+    @AppStorage("pawchiveCreatorsDisplayMode") private var creatorsDisplayMode: CollectionDisplayMode = .list
     @State private var selectedTab: PawchiveTab = .search
     @State private var reloadTick = 0
     @State private var showingAccountSheet = false
@@ -311,15 +313,11 @@ struct PawchiveView: View {
     }
 
     private var enabledContent: some View {
-        List {
-            Section {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
                 tabSelector
-                    .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
-                    .listRowBackground(Color.clear)
-            }
 
-            if let notice = store.notice {
-                Section {
+                if let notice = store.notice {
                     HStack {
                         Text(notice)
                             .font(.footnote)
@@ -334,18 +332,22 @@ struct PawchiveView: View {
                         .buttonStyle(.borderless)
                         .accessibilityLabel("关闭提示")
                     }
+                    .padding(12)
+                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                }
+
+                switch selectedTab {
+                case .search:
+                    searchSection
+                case .local:
+                    localFavoritesSection
+                case .account:
+                    accountFavoritesSection
                 }
             }
-
-            switch selectedTab {
-            case .search:
-                searchSection
-            case .local:
-                localFavoritesSection
-            case .account:
-                accountFavoritesSection
-            }
+            .padding()
         }
+        .background(Color(.systemGroupedBackground))
         .scrollDismissesKeyboard(.interactively)
         .refreshable {
             await refreshCurrentTab()
@@ -392,83 +394,101 @@ struct PawchiveView: View {
 
     @ViewBuilder
     private var searchSection: some View {
-        Section {
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-                TextField("作者名、ID 或粘贴主页链接", text: $searchDraft)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .submitLabel(.search)
-                    .focused($searchFocused)
-                    .onSubmit { submitCreatorSearch() }
-                    .accessibilityIdentifier("pawchive-search")
-                if !searchDraft.isEmpty {
-                    Button {
-                        searchDraft = ""
-                        committedQuery = ""
-                        if selectedSort == .relevance { selectedSort = .popular }
+        VStack(alignment: .leading, spacing: 8) {
+            VStack(spacing: 10) {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                    TextField("作者名、ID 或粘贴主页链接", text: $searchDraft)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .submitLabel(.search)
+                        .focused($searchFocused)
+                        .onSubmit { submitCreatorSearch() }
+                        .accessibilityIdentifier("pawchive-search")
+                    if !searchDraft.isEmpty {
+                        Button {
+                            searchDraft = ""
+                            committedQuery = ""
+                            if selectedSort == .relevance { selectedSort = .popular }
+                            Task { await loadDirectory(reset: true) }
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("清除搜索")
+                    }
+                    Button("搜索") { submitCreatorSearch() }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                }
+
+                Divider()
+
+                HStack {
+                    Picker("平台", selection: $selectedService) {
+                        Text("全部平台").tag("")
+                        ForEach(availableServices, id: \.self) { service in
+                            Text(PawchiveFormatting.serviceTitle(service)).tag(service)
+                        }
+                    }
+                    .onChange(of: selectedService) { _, _ in
                         Task { await loadDirectory(reset: true) }
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.secondary)
                     }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel("清除搜索")
+
+                    Spacer(minLength: 8)
+
+                    Picker("排序", selection: $selectedSort) {
+                        Text(PawchiveCreatorSort.popular.label).tag(PawchiveCreatorSort.popular)
+                        Text(PawchiveCreatorSort.updated.label).tag(PawchiveCreatorSort.updated)
+                        if !committedQuery.isEmpty {
+                            Text(PawchiveCreatorSort.relevance.label).tag(PawchiveCreatorSort.relevance)
+                        }
+                    }
+                    .onChange(of: selectedSort) { _, _ in
+                        Task { await loadDirectory(reset: true) }
+                    }
                 }
-                Button("搜索") { submitCreatorSearch() }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
+                .labelsHidden()
             }
+            .padding(12)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
 
-            HStack {
-                Picker("平台", selection: $selectedService) {
-                    Text("全部平台").tag("")
-                    ForEach(availableServices, id: \.self) { service in
-                        Text(PawchiveFormatting.serviceTitle(service)).tag(service)
-                    }
-                }
-                .onChange(of: selectedService) { _, _ in
-                    Task { await loadDirectory(reset: true) }
-                }
-
-                Spacer(minLength: 8)
-
-                Picker("排序", selection: $selectedSort) {
-                    Text(PawchiveCreatorSort.popular.label).tag(PawchiveCreatorSort.popular)
-                    Text(PawchiveCreatorSort.updated.label).tag(PawchiveCreatorSort.updated)
-                    if !committedQuery.isEmpty {
-                        Text(PawchiveCreatorSort.relevance.label).tag(PawchiveCreatorSort.relevance)
-                    }
-                }
-                .onChange(of: selectedSort) { _, _ in
-                    Task { await loadDirectory(reset: true) }
-                }
-            }
-            .labelsHidden()
-        } footer: {
             Text("可直接输入作者名、ID，或粘贴 pawchive.pw 作者链接 / service/id 直达作品页。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 4)
         }
 
         if directoryStale {
-            Section {
-                Label("来源更新暂有延迟，当前显示上次成功同步的作者目录。", systemImage: "clock.badge.exclamationmark")
-                    .font(.footnote)
-                    .foregroundStyle(.orange)
-            }
+            Label("来源更新暂有延迟，当前显示上次成功同步的作者目录。", systemImage: "clock.badge.exclamationmark")
+                .font(.footnote)
+                .foregroundStyle(.orange)
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
         }
         if !directoryPopularityAvailable && !directoryItems.isEmpty {
-            Section {
-                Text("来源暂未提供收藏人数，当前按最近更新排序。")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
+            Text("来源暂未提供收藏人数，当前按最近更新排序。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 4)
         }
 
-        Section(directorySectionTitle) {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(directorySectionTitle).font(.headline)
+                Spacer()
+                DisplayModeMenu(mode: $creatorsDisplayMode, accessibilityID: "pawchive-creators-display-mode")
+            }
+
             if let directoryError, directoryItems.isEmpty {
                 RetryView(message: directoryError) { Task { await loadDirectory(reset: true) } }
+                    .padding()
+                    .frame(maxWidth: .infinity)
+                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
             } else if directoryLoading && directoryItems.isEmpty {
                 HStack(spacing: 10) {
                     ProgressView()
@@ -476,25 +496,32 @@ struct PawchiveView: View {
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
             } else if directoryItems.isEmpty {
                 ContentUnavailableView(
                     "没有找到匹配作者",
                     systemImage: "magnifyingglass",
                     description: Text("试试其他关键词、作者 ID，或直接粘贴作者主页链接。")
                 )
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 20)
             } else {
-                ForEach(directoryItems) { creator in
-                    creatorLinkRow(creator, favoriteMode: .local)
-                }
+                creatorCollection(directoryItems, favoriteMode: .local)
+
                 if let directoryError {
                     RetryView(message: directoryError) { Task { await loadDirectory(reset: false) } }
+                        .frame(maxWidth: .infinity)
                 } else if directoryLoading {
                     ProgressView("载入更多作者…")
                         .frame(maxWidth: .infinity)
+                        .padding()
                 } else if directoryHasMore {
                     Button("载入更多") {
                         Task { await loadDirectory(reset: false) }
                     }
+                    .buttonStyle(.bordered)
                     .frame(maxWidth: .infinity)
                 }
             }
@@ -512,19 +539,33 @@ struct PawchiveView: View {
     @ViewBuilder
     private var localFavoritesSection: some View {
         if !store.localFavorites.isEmpty {
-            Section {
+            HStack {
+                Text("筛选平台").font(.subheadline)
+                Spacer()
                 Picker("筛选平台", selection: $favoriteServiceFilter) {
                     Text("全部平台").tag("")
                     ForEach(availableServices, id: \.self) { service in
                         Text(PawchiveFormatting.serviceTitle(service)).tag(service)
                     }
                 }
+                .labelsHidden()
             }
+            .padding(12)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
         }
 
-        Section {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("HE Manager 本地收藏").font(.headline)
+                Spacer()
+                DisplayModeMenu(mode: $creatorsDisplayMode, accessibilityID: "pawchive-creators-display-mode")
+            }
+
             if let error = store.localFavoritesError {
                 RetryView(message: error) { Task { await store.refreshLocalFavorites(api: shelf.api) } }
+                    .padding()
+                    .frame(maxWidth: .infinity)
+                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
             } else if store.localFavoritesLoading && store.localFavorites.isEmpty {
                 HStack(spacing: 10) {
                     ProgressView()
@@ -532,6 +573,9 @@ struct PawchiveView: View {
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
             } else if filteredLocalFavorites.isEmpty {
                 ContentUnavailableView {
                     Label("暂无本地收藏作者", systemImage: "heart")
@@ -541,21 +585,39 @@ struct PawchiveView: View {
                     Button("去搜索作者") { selectedTab = .search }
                         .buttonStyle(.borderedProminent)
                 }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 20)
             } else {
-                ForEach(filteredLocalFavorites) { creator in
-                    creatorLinkRow(creator, favoriteMode: .local)
-                }
+                creatorCollection(filteredLocalFavorites, favoriteMode: .local)
             }
-        } header: {
-            Text("HE Manager 本地收藏")
-        } footer: {
+
             Text("与 Pawchive 账号收藏独立保存，适合无需登录上游账号时记录常看作者。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 4)
         }
     }
 
     @ViewBuilder
     private var accountFavoritesSection: some View {
-        Section {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Pawchive 账号收藏").font(.headline)
+                Spacer()
+                if store.accountConnected {
+                    DisplayModeMenu(mode: $creatorsDisplayMode, accessibilityID: "pawchive-creators-display-mode")
+                    Button {
+                        Task { await store.refreshAccountFavorites(api: shelf.api) }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.subheadline)
+                            .frame(width: 30, height: 30)
+                            .accessibilityLabel("刷新账号收藏")
+                    }
+                    .disabled(store.accountFavoritesLoading)
+                }
+            }
+
             if store.accountLoading {
                 HStack(spacing: 10) {
                     ProgressView()
@@ -563,6 +625,9 @@ struct PawchiveView: View {
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
             } else if !store.accountConnected {
                 ContentUnavailableView {
                     Label("账号未连接", systemImage: "person.crop.circle.badge.xmark")
@@ -573,8 +638,13 @@ struct PawchiveView: View {
                         .buttonStyle(.borderedProminent)
                 }
                 .accessibilityIdentifier("pawchive-account-unlinked")
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 20)
             } else if let error = store.accountFavoritesError, store.accountFavorites.isEmpty {
                 RetryView(message: error) { Task { await store.refreshAccountFavorites(api: shelf.api) } }
+                    .padding()
+                    .frame(maxWidth: .infinity)
+                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
             } else if store.accountFavoritesLoading && store.accountFavorites.isEmpty {
                 HStack(spacing: 10) {
                     ProgressView()
@@ -582,6 +652,9 @@ struct PawchiveView: View {
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
             } else if filteredAccountFavorites.isEmpty {
                 ContentUnavailableView {
                     Label("账号暂无收藏作者", systemImage: "star")
@@ -591,35 +664,97 @@ struct PawchiveView: View {
                     Button("去搜索作者") { selectedTab = .search }
                         .buttonStyle(.bordered)
                 }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 20)
             } else {
                 if let error = store.accountFavoritesError {
                     Label(error, systemImage: "exclamationmark.triangle")
                         .font(.footnote)
                         .foregroundStyle(.orange)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
                 }
-                ForEach(filteredAccountFavorites) { creator in
-                    creatorLinkRow(creator, favoriteMode: .account)
-                }
+                creatorCollection(filteredAccountFavorites, favoriteMode: .account)
             }
-        } header: {
-            HStack {
-                Text("Pawchive 账号收藏")
-                Spacer()
-                if store.accountConnected {
-                    Button {
-                        Task { await store.refreshAccountFavorites(api: shelf.api) }
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.footnote)
-                            .accessibilityLabel("刷新账号收藏")
-                    }
-                    .disabled(store.accountFavoritesLoading)
-                }
-            }
-        } footer: {
+
             if store.accountConnected {
                 Text("此列表实时同步自已连接的 Pawchive 账号，区别于本地收藏。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 4)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func creatorCollection(_ list: [PawchiveCreator], favoriteMode: FavoriteToggleMode) -> some View {
+        if creatorsDisplayMode.isList {
+            LazyVStack(spacing: 0) {
+                ForEach(Array(list.enumerated()), id: \.element.id) { idx, creator in
+                    creatorLinkRow(creator, favoriteMode: favoriteMode)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                    if idx + 1 < list.count {
+                        Divider().padding(.leading, 68)
+                    }
+                }
+            }
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+        } else {
+            let colCount = creatorsDisplayMode.gridColumns(for: sizeClass)
+            let gridColumns = Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: colCount)
+            LazyVGrid(columns: gridColumns, spacing: 12) {
+                ForEach(list) { creator in
+                    creatorGridCard(creator, favoriteMode: favoriteMode)
+                }
+            }
+        }
+    }
+
+    private func creatorGridCard(_ creator: PawchiveCreator, favoriteMode: FavoriteToggleMode) -> some View {
+        let isFav = favoriteMode == .local ? store.isLocalFavorite(creator) : store.isAccountFavorite(creator)
+        let busy = favoriteMode == .local
+            ? store.busyLocalFavoriteIDs.contains(creator.id)
+            : store.busyAccountFavoriteIDs.contains(creator.id)
+        return ZStack(alignment: .topTrailing) {
+            NavigationLink {
+                PawchiveCreatorView(creator: creator, store: store)
+            } label: {
+                PawchiveCreatorGridCard(
+                    creator: creator,
+                    isLocalFavorite: store.isLocalFavorite(creator),
+                    isAccountFavorite: store.isAccountFavorite(creator)
+                )
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("pawchive-creator-\(creator.id)")
+
+            Button {
+                Task {
+                    if favoriteMode == .local {
+                        await store.toggleLocalFavorite(creator, api: shelf.api)
+                    } else {
+                        let ok = await store.toggleAccountFavorite(creator, api: shelf.api)
+                        if !ok { showingAccountSheet = true }
+                    }
+                }
+            } label: {
+                Group {
+                    if busy {
+                        ProgressView().controlSize(.mini).tint(.white)
+                    } else {
+                        Image(systemName: favoriteMode == .local ? (isFav ? "heart.fill" : "heart") : (isFav ? "star.fill" : "star"))
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(isFav ? (favoriteMode == .local ? Color.heAccent : Color.orange) : .white)
+                    }
+                }
+                .frame(width: 28, height: 28)
+                .background(.black.opacity(0.45), in: Circle())
+            }
+            .buttonStyle(.borderless)
+            .disabled(busy)
+            .padding(8)
         }
     }
 
@@ -798,10 +933,69 @@ private struct PawchiveCreatorRow: View {
     }
 }
 
+private struct PawchiveCreatorGridCard: View {
+    let creator: PawchiveCreator
+    let isLocalFavorite: Bool
+    let isAccountFavorite: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ZStack(alignment: .bottomLeading) {
+                PawchiveCreatorBanner(service: creator.service, creatorId: creator.creatorId)
+                    .frame(height: 54)
+                    .clipped()
+                LinearGradient(colors: [.clear, .black.opacity(0.5)], startPoint: .top, endPoint: .bottom)
+                PawchiveCreatorAvatar(service: creator.service, creatorId: creator.creatorId, size: 38)
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(.white.opacity(0.8), lineWidth: 1.5))
+                    .padding(6)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(creator.displayName)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                HStack(spacing: 5) {
+                    Text(creator.serviceTitle)
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.heAccent.opacity(0.14), in: Capsule())
+                        .foregroundStyle(Color.heAccent)
+                    if let count = creator.favoriteCount {
+                        Text("\(count) 收藏")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    if isLocalFavorite {
+                        Image(systemName: "heart.fill")
+                            .font(.caption2)
+                            .foregroundStyle(Color.heAccent)
+                    }
+                    if isAccountFavorite {
+                        Image(systemName: "star.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                    }
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.bottom, 8)
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+        .contentShape(RoundedRectangle(cornerRadius: 12))
+    }
+}
+
 struct PawchiveCreatorView: View {
     let creator: PawchiveCreator
     @ObservedObject var store: PawchiveStore
     @EnvironmentObject private var shelf: Shelf
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @AppStorage("pawchivePostsDisplayMode") private var postsDisplayMode: CollectionDisplayMode = .list
 
     @State private var resolvedName: String?
     @State private var searchDraft = ""
@@ -853,156 +1047,191 @@ struct PawchiveCreatorView: View {
         posts.filter { selectedPostIDs.contains($0.id) }
     }
 
+    private var postFeedContext: PawchivePostFeedContext {
+        PawchivePostFeedContext(
+            creator: activeCreator,
+            query: appliedQuery,
+            tag: appliedTag,
+            mediaFilter: mediaFilter,
+            initialPosts: posts,
+            initialNextCursor: nextCursor,
+            initialHasMore: hasMore
+        )
+    }
+
     var body: some View {
-        List {
-            Section {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
                 creatorHeader
-                    .listRowInsets(EdgeInsets())
-            }
+                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
 
-            Section {
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
-                    TextField("搜索作者帖子（至少 3 字符）", text: $searchDraft)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .submitLabel(.search)
-                        .focused($fieldFocused)
-                        .onSubmit { applyPostSearch() }
-                    if !searchDraft.isEmpty {
-                        Button {
-                            searchDraft = ""
-                            appliedQuery = ""
-                            validationMessage = nil
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.borderless)
-                        .accessibilityLabel("清除帖子搜索")
-                    }
-                    Button("搜索") { applyPostSearch() }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                }
-
-                if let validationMessage {
-                    Text(validationMessage)
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                }
-
-                Picker("媒体类型", selection: $mediaFilter) {
-                    ForEach(PawchiveMediaFilter.allCases) { option in
-                        Text(option.label).tag(option)
-                    }
-                }
-                .pickerStyle(.segmented)
-
-                if store.capabilities?.supportsCreatorTags == true {
+                VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 8) {
-                        TextField("按作者标签筛选", text: $tagDraft)
+                        Image(systemName: "magnifyingglass")
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                        TextField("搜索作者帖子（至少 3 字符）", text: $searchDraft)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
-                            .submitLabel(.done)
+                            .submitLabel(.search)
                             .focused($fieldFocused)
-                            .onSubmit { appliedTag = tagDraft.trimmingCharacters(in: .whitespacesAndNewlines) }
-                        if !tagDraft.isEmpty {
+                            .onSubmit { applyPostSearch() }
+                        if !searchDraft.isEmpty {
                             Button {
-                                tagDraft = ""
-                                appliedTag = ""
+                                searchDraft = ""
+                                appliedQuery = ""
+                                validationMessage = nil
                             } label: {
                                 Image(systemName: "xmark.circle.fill")
                                     .foregroundStyle(.secondary)
                             }
                             .buttonStyle(.borderless)
-                            .accessibilityLabel("清除标签")
+                            .accessibilityLabel("清除帖子搜索")
                         }
-                        Button("应用标签") {
-                            fieldFocused = false
-                            appliedTag = tagDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        Button("搜索") { applyPostSearch() }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
                     }
-                }
-            }
 
-            if !warnings.isEmpty {
-                Section {
-                    ForEach(warnings, id: \.self) { warning in
-                        Label(warning, systemImage: "info.circle")
-                            .font(.footnote)
+                    if let validationMessage {
+                        Text(validationMessage)
+                            .font(.caption)
                             .foregroundStyle(.orange)
                     }
-                }
-            }
 
-            Section(posts.isEmpty ? "作者作品" : "作者作品（已载入 \(posts.count) 篇）") {
-                if let loadError, posts.isEmpty {
-                    RetryView(message: loadError) { Task { await loadPosts(reset: true) } }
-                } else if loading && posts.isEmpty {
-                    HStack(spacing: 10) {
-                        ProgressView()
-                        Text("正在读取作者作品…")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                } else if posts.isEmpty {
-                    ContentUnavailableView(
-                        "没有符合条件的作品",
-                        systemImage: "photo.on.rectangle.angled",
-                        description: Text("试试调整搜索词、媒体类型或标签条件。")
-                    )
-                } else {
-                    ForEach(posts) { post in
-                        if selecting {
-                            Button {
-                                togglePostSelection(post)
-                            } label: {
-                                HStack(spacing: 12) {
-                                    Image(systemName: selectedPostIDs.contains(post.id) ? "checkmark.circle.fill" : "circle")
-                                        .font(.title3)
-                                        .foregroundStyle(Color.heAccent)
-                                        .accessibilityHidden(true)
-                                    PawchivePostRow(post: post)
-                                }
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityAddTraits(selectedPostIDs.contains(post.id) ? .isSelected : [])
-                            .accessibilityIdentifier("pawchive-post-\(post.id)")
-                        } else {
-                            NavigationLink {
-                                PawchivePostDetailView(post: post, store: store)
-                            } label: {
-                                PawchivePostRow(post: post)
-                            }
-                            .accessibilityIdentifier("pawchive-post-\(post.id)")
+                    Picker("媒体类型", selection: $mediaFilter) {
+                        ForEach(PawchiveMediaFilter.allCases) { option in
+                            Text(option.label).tag(option)
                         }
                     }
+                    .pickerStyle(.segmented)
 
-                    if let loadError {
-                        RetryView(message: loadError) { Task { await loadPosts(reset: false) } }
-                    } else if loadingMore {
+                    if store.capabilities?.supportsCreatorTags == true {
+                        Divider()
+                        HStack(spacing: 8) {
+                            TextField("按作者标签筛选", text: $tagDraft)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .submitLabel(.done)
+                                .focused($fieldFocused)
+                                .onSubmit { appliedTag = tagDraft.trimmingCharacters(in: .whitespacesAndNewlines) }
+                            if !tagDraft.isEmpty {
+                                Button {
+                                    tagDraft = ""
+                                    appliedTag = ""
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.borderless)
+                                .accessibilityLabel("清除标签")
+                            }
+                            Button("应用标签") {
+                                fieldFocused = false
+                                appliedTag = tagDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                    }
+                }
+                .padding(12)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+
+                if !warnings.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(warnings, id: \.self) { warning in
+                            Label(warning, systemImage: "info.circle")
+                                .font(.footnote)
+                                .foregroundStyle(.orange)
+                        }
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                }
+
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text(posts.isEmpty ? "作者作品" : "作者作品（已载入 \(posts.count) 篇）")
+                            .font(.headline)
+                        Spacer()
+                        DisplayModeMenu(mode: $postsDisplayMode, accessibilityID: "pawchive-posts-display-mode")
+                    }
+
+                    if let loadError, posts.isEmpty {
+                        RetryView(message: loadError) { Task { await loadPosts(reset: true) } }
+                            .padding()
+                            .frame(maxWidth: .infinity)
+                            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                    } else if loading && posts.isEmpty {
                         HStack(spacing: 10) {
                             ProgressView()
-                            Text("载入更多帖子…")
-                                .font(.footnote)
+                            Text("正在读取作者作品…")
+                                .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         }
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                    } else if posts.isEmpty {
+                        ContentUnavailableView(
+                            "没有符合条件的作品",
+                            systemImage: "photo.on.rectangle.angled",
+                            description: Text("试试调整搜索词、媒体类型或标签条件。")
+                        )
                         .frame(maxWidth: .infinity)
-                    } else if hasMore, nextCursor != nil {
-                        Button("载入更多") {
-                            Task { await loadPosts(reset: false) }
+                        .padding(.vertical, 20)
+                    } else {
+                        if postsDisplayMode.isList {
+                            LazyVStack(spacing: 0) {
+                                ForEach(Array(posts.enumerated()), id: \.element.id) { idx, post in
+                                    postListItem(post)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 8)
+                                    if idx + 1 < posts.count {
+                                        Divider().padding(.leading, 92)
+                                    }
+                                }
+                            }
+                            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                        } else {
+                            let colCount = postsDisplayMode.gridColumns(for: sizeClass)
+                            let gridColumns = Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: colCount)
+                            LazyVGrid(columns: gridColumns, spacing: 14) {
+                                ForEach(posts) { post in
+                                    postGridItem(post)
+                                }
+                            }
                         }
-                        .frame(maxWidth: .infinity)
-                        .accessibilityIdentifier("pawchive-load-more-posts")
+
+                        if let loadError {
+                            RetryView(message: loadError) { Task { await loadPosts(reset: false) } }
+                                .frame(maxWidth: .infinity)
+                        } else if loadingMore {
+                            HStack(spacing: 10) {
+                                ProgressView()
+                                Text("载入更多帖子…")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding()
+                        } else if hasMore, nextCursor != nil {
+                            Button("载入更多") {
+                                Task { await loadPosts(reset: false) }
+                            }
+                            .buttonStyle(.bordered)
+                            .frame(maxWidth: .infinity)
+                            .accessibilityIdentifier("pawchive-load-more-posts")
+                        }
                     }
                 }
             }
+            .padding()
         }
+        .background(Color(.systemGroupedBackground))
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle(activeCreator.displayName)
         .navigationBarTitleDisplayMode(.inline)
@@ -1087,6 +1316,64 @@ struct PawchiveCreatorView: View {
         }
         .refreshable {
             await loadPosts(reset: true)
+        }
+    }
+
+    @ViewBuilder
+    private func postListItem(_ post: PawchivePost) -> some View {
+        if selecting {
+            Button {
+                togglePostSelection(post)
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: selectedPostIDs.contains(post.id) ? "checkmark.circle.fill" : "circle")
+                        .font(.title3)
+                        .foregroundStyle(Color.heAccent)
+                        .accessibilityHidden(true)
+                    PawchivePostRow(post: post)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(selectedPostIDs.contains(post.id) ? .isSelected : [])
+            .accessibilityIdentifier("pawchive-post-\(post.id)")
+        } else {
+            NavigationLink {
+                PawchivePostDetailView(post: post, store: store, feedContext: postFeedContext)
+            } label: {
+                HStack(spacing: 8) {
+                    PawchivePostRow(post: post)
+                    Image(systemName: "chevron.forward")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("pawchive-post-\(post.id)")
+        }
+    }
+
+    @ViewBuilder
+    private func postGridItem(_ post: PawchivePost) -> some View {
+        if selecting {
+            Button {
+                togglePostSelection(post)
+            } label: {
+                PawchivePostGridCard(
+                    post: post,
+                    selectionState: selectedPostIDs.contains(post.id)
+                )
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(selectedPostIDs.contains(post.id) ? .isSelected : [])
+            .accessibilityIdentifier("pawchive-post-\(post.id)")
+        } else {
+            NavigationLink {
+                PawchivePostDetailView(post: post, store: store, feedContext: postFeedContext)
+            } label: {
+                PawchivePostGridCard(post: post, selectionState: nil)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("pawchive-post-\(post.id)")
         }
     }
 
@@ -1250,9 +1537,67 @@ private struct PawchivePostRow: View {
     }
 }
 
+private struct PawchivePostGridCard: View {
+    let post: PawchivePost
+    let selectionState: Bool?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            PawchiveMediaThumbnail(ref: post.previewRef, placeholderIcon: "photo", maxPixels: 640)
+                .aspectRatio(1.0, contentMode: .fit)
+                .overlay(alignment: .topTrailing) {
+                    if let selected = selectionState {
+                        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                            .font(.title3)
+                            .foregroundStyle(selected ? Color.heAccent : Color.white)
+                            .shadow(radius: 2)
+                            .padding(7)
+                    }
+                }
+                .overlay(alignment: .bottomLeading) {
+                    Text(post.mediaSummary)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(
+                            (post.hasNoSupportedMedia ? Color.black.opacity(0.65) : Color.heAccent.opacity(0.9)),
+                            in: Capsule()
+                        )
+                        .padding(7)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .contentShape(RoundedRectangle(cornerRadius: 10))
+            Text(post.displayTitle)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+            if let date = PawchiveFormatting.shortDate(post.publishedAt) {
+                Text(date)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .contentShape(Rectangle())
+    }
+}
+
+struct PawchivePostFeedContext: Hashable {
+    let creator: PawchiveCreator
+    let query: String
+    let tag: String
+    let mediaFilter: PawchiveMediaFilter
+    let initialPosts: [PawchivePost]
+    let initialNextCursor: String?
+    let initialHasMore: Bool
+}
+
 struct PawchivePostDetailView: View {
     let post: PawchivePost
     @ObservedObject var store: PawchiveStore
+    var feedContext: PawchivePostFeedContext? = nil
     @EnvironmentObject private var shelf: Shelf
 
     @State private var detail: PawchivePost?
@@ -1268,6 +1613,9 @@ struct PawchivePostDetailView: View {
     private var activePost: PawchivePost { detail ?? post }
     private var attachments: [PawchiveAttachment] { detail?.attachments ?? post.attachments ?? [] }
     private var playableAttachments: [PawchiveAttachment] { attachments.filter(\.isPlayable) }
+    private var playableImageAttachments: [PawchiveAttachment] {
+        attachments.filter { $0.isPlayable && $0.isImage && ($0.streamRef ?? $0.previewRef) != nil }
+    }
 
     var body: some View {
         List {
@@ -1333,6 +1681,13 @@ struct PawchivePostDetailView: View {
                 HStack {
                     Text("附件（\(attachments.count)）")
                     Spacer()
+                    if let firstImage = playableImageAttachments.first {
+                        Button("沉浸看图") {
+                            imagePreviewAttachment = firstImage
+                        }
+                        .font(.caption.weight(.semibold))
+                        .accessibilityIdentifier("pawchive-open-image-reader")
+                    }
                     if !playableAttachments.isEmpty {
                         Button(selectedAttachmentKeys.count == playableAttachments.count ? "取消全选" : "全选可下载") {
                             if selectedAttachmentKeys.count == playableAttachments.count {
@@ -1388,7 +1743,20 @@ struct PawchivePostDetailView: View {
             }
         }
         .fullScreenCover(item: $imagePreviewAttachment) { attachment in
-            PawchiveImagePreviewSheet(attachment: attachment, postTitle: activePost.displayTitle)
+            PawchiveImageReaderView(
+                initialPost: activePost,
+                initialAttachment: attachment,
+                feedContext: feedContext,
+                capabilities: store.capabilities
+            ) { jobID in
+                pendingJobID = jobID
+            }
+            .onDisappear {
+                if let jobID = pendingJobID {
+                    pendingJobID = nil
+                    submittedJobID = jobID
+                }
+            }
         }
         .fullScreenCover(item: $videoPreviewAttachment) { attachment in
             PawchiveVideoPreviewSheet(attachment: attachment, postTitle: activePost.displayTitle)
@@ -1872,6 +2240,7 @@ private struct PawchiveCreatorBanner: View {
 private struct PawchiveMediaThumbnail: View {
     let ref: String?
     let placeholderIcon: String
+    var maxPixels: Int = 320
     @EnvironmentObject private var shelf: Shelf
     @State private var image: UIImage?
 
@@ -1891,19 +2260,19 @@ private struct PawchiveMediaThumbnail: View {
                     .foregroundStyle(Color.heAccent.opacity(0.75))
             }
         }
-        .task(id: ref ?? "") {
+        .task(id: "\(ref ?? "")/\(maxPixels)") {
             guard let ref, !ref.isEmpty else {
                 image = nil
                 return
             }
-            let key = "pawchive-thumb/\(ref)" as NSString
+            let key = "pawchive-thumb/\(ref)/\(maxPixels)" as NSString
             if let cached = shelf.covers.object(forKey: key) {
                 image = cached
                 return
             }
             image = nil
             guard let bytes = try? await shelf.api.pawchiveMediaData(ref: ref),
-                  let decoded = try? await decodedImage(bytes, maxPixels: 320),
+                  let decoded = try? await decodedImage(bytes, maxPixels: maxPixels),
                   !Task.isCancelled else { return }
             shelf.covers.setObject(decoded, forKey: key, cost: Int(decoded.size.width * decoded.size.height) * 4)
             image = decoded
@@ -1911,103 +2280,564 @@ private struct PawchiveMediaThumbnail: View {
     }
 }
 
-private struct PawchiveImagePreviewSheet: View {
+private struct PawchiveImageSlide: Identifiable, Hashable {
+    let post: PawchivePost
     let attachment: PawchiveAttachment
-    let postTitle: String
-    @EnvironmentObject private var shelf: Shelf
-    @Environment(\.dismiss) private var dismiss
-    @State private var image: UIImage?
-    @State private var error: String?
-    @State private var retryTick = 0
+    let imageIndexInPost: Int
+    let postImageCount: Int
 
-    var body: some View {
-        NavigationStack {
-            ZStack {
-                Color.black.ignoresSafeArea()
-                if let image {
-                    PawchiveZoomImageCanvas(image: image)
-                        .ignoresSafeArea(edges: .bottom)
-                } else if let error {
-                    RetryView(message: error) { retryTick += 1 }
-                        .preferredColorScheme(.dark)
-                } else {
-                    ProgressView("加载原图…")
-                        .tint(.white)
-                        .foregroundStyle(.white)
+    var id: String { "\(post.id):\(attachment.attachmentKey)" }
+    var mediaRef: String? { attachment.streamRef ?? attachment.previewRef }
+}
+
+@MainActor
+private final class PawchiveImageFeedSession: ObservableObject {
+    @Published var slides: [PawchiveImageSlide]
+    @Published var currentIndex: Int
+    @Published var loadingNextPost = false
+    @Published private(set) var hasMorePosts: Bool
+    @Published private(set) var nextPostCandidateTitle: String?
+
+    private var posts: [PawchivePost]
+    private var scannedUpToPostIndex: Int
+    private var loadedPostKeys: Set<String>
+    private var detailCache: [String: PawchivePost] = [:]
+    private var nextCursor: String?
+    private var feedHasMore: Bool
+    private let feedContext: PawchivePostFeedContext?
+
+    init(initialPost: PawchivePost, initialAttachment: PawchiveAttachment, feedContext: PawchivePostFeedContext?) {
+        let initialSlides = Self.makeSlides(for: initialPost)
+        let startIdx = initialSlides.firstIndex(where: { $0.attachment.attachmentKey == initialAttachment.attachmentKey }) ?? 0
+        self.slides = initialSlides
+        self.currentIndex = startIdx
+        self.loadedPostKeys = [initialPost.id]
+        self.detailCache[initialPost.id] = initialPost
+        self.feedContext = feedContext
+        self.hasMorePosts = false
+
+        if let feedContext {
+            var basePosts = feedContext.initialPosts
+            if !basePosts.contains(where: { $0.id == initialPost.id }) {
+                basePosts.insert(initialPost, at: 0)
+            }
+            self.posts = basePosts
+            self.scannedUpToPostIndex = basePosts.firstIndex(where: { $0.id == initialPost.id }) ?? 0
+            self.nextCursor = feedContext.initialNextCursor
+            self.feedHasMore = feedContext.initialHasMore
+        } else {
+            self.posts = [initialPost]
+            self.scannedUpToPostIndex = 0
+            self.nextCursor = nil
+            self.feedHasMore = false
+        }
+        refreshUpcomingMetadata()
+    }
+
+    var currentSlide: PawchiveImageSlide? {
+        guard slides.indices.contains(currentIndex) else { return nil }
+        return slides[currentIndex]
+    }
+
+    @discardableResult
+    func loadNextImagePost(api: API) async -> PawchivePost? {
+        guard !loadingNextPost, hasMorePosts else { return nil }
+        loadingNextPost = true
+        defer {
+            loadingNextPost = false
+            refreshUpcomingMetadata()
+        }
+
+        var cursorIndex = scannedUpToPostIndex + 1
+        while true {
+            if cursorIndex >= posts.count {
+                guard await fetchMoreCreatorPosts(api: api) else {
+                    break
                 }
             }
-            .navigationTitle(attachment.filename.isEmpty ? postTitle : attachment.filename)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarColorScheme(.dark, for: .navigationBar)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("完成") { dismiss() }
+            while cursorIndex < posts.count {
+                let candidate = posts[cursorIndex]
+                if loadedPostKeys.contains(candidate.id) {
+                    scannedUpToPostIndex = cursorIndex
+                    cursorIndex += 1
+                    continue
                 }
+                if let knownCount = candidate.imageCount, knownCount == 0 {
+                    scannedUpToPostIndex = cursorIndex
+                    cursorIndex += 1
+                    continue
+                }
+
+                let detailed: PawchivePost
+                if let existing = candidate.attachments, !existing.isEmpty {
+                    detailed = candidate
+                } else if let cached = detailCache[candidate.id] {
+                    detailed = cached
+                } else {
+                    do {
+                        let fetched = try await api.pawchivePostDetail(
+                            service: candidate.service,
+                            creatorId: candidate.creatorId,
+                            postId: candidate.postId
+                        )
+                        try Task.checkCancellation()
+                        detailCache[candidate.id] = fetched
+                        detailed = fetched
+                    } catch {
+                        return nil
+                    }
+                }
+
+                scannedUpToPostIndex = cursorIndex
+                cursorIndex += 1
+
+                let newSlides = Self.makeSlides(for: detailed)
+                guard !newSlides.isEmpty else { continue }
+
+                loadedPostKeys.insert(detailed.id)
+                slides.append(contentsOf: newSlides)
+                return detailed
             }
         }
-        .task(id: retryTick) {
-            await loadImage()
+        return nil
+    }
+
+    private func fetchMoreCreatorPosts(api: API) async -> Bool {
+        guard let feedContext, feedHasMore, let cursor = nextCursor, !cursor.isEmpty else {
+            feedHasMore = false
+            return false
+        }
+        do {
+            let page = try await api.pawchivePosts(
+                query: feedContext.query,
+                service: feedContext.creator.service,
+                creatorId: feedContext.creator.creatorId,
+                tag: feedContext.tag,
+                mediaType: feedContext.mediaFilter,
+                cursor: cursor
+            )
+            try Task.checkCancellation()
+            var existingIDs = Set(posts.map(\.id))
+            let added = page.items.filter { existingIDs.insert($0.id).inserted }
+            posts.append(contentsOf: added)
+            nextCursor = page.nextCursor
+            feedHasMore = page.hasMore && !(page.nextCursor?.isEmpty ?? true)
+            return !added.isEmpty
+        } catch {
+            return false
         }
     }
 
-    @MainActor
-    private func loadImage() async {
-        guard let ref = attachment.streamRef ?? attachment.previewRef else {
-            error = "媒体引用不可用。"
-            return
+    private func refreshUpcomingMetadata() {
+        if scannedUpToPostIndex + 1 < posts.count {
+            for idx in (scannedUpToPostIndex + 1)..<posts.count {
+                let candidate = posts[idx]
+                if loadedPostKeys.contains(candidate.id) { continue }
+                if let knownCount = candidate.imageCount, knownCount == 0 { continue }
+                if let attachments = candidate.attachments,
+                   !attachments.isEmpty,
+                   !attachments.contains(where: { $0.isPlayable && $0.isImage && ($0.streamRef ?? $0.previewRef) != nil }) {
+                    continue
+                }
+                nextPostCandidateTitle = candidate.displayTitle
+                hasMorePosts = true
+                return
+            }
         }
-        image = nil
-        error = nil
-        do {
-            let bytes = try await shelf.api.pawchiveMediaData(ref: ref)
-            let decoded = try await decodedImage(bytes, maxPixels: 4096)
-            try Task.checkCancellation()
-            image = decoded
-        } catch {
-            if !Task.isCancelled {
-                self.error = error.localizedDescription
+        nextPostCandidateTitle = nil
+        hasMorePosts = feedContext != nil && feedHasMore && !(nextCursor?.isEmpty ?? true)
+    }
+
+    private static func makeSlides(for post: PawchivePost) -> [PawchiveImageSlide] {
+        let images = (post.attachments ?? []).filter {
+            $0.isPlayable && $0.isImage && ($0.streamRef ?? $0.previewRef) != nil
+        }
+        return images.enumerated().map { idx, attachment in
+            PawchiveImageSlide(
+                post: post,
+                attachment: attachment,
+                imageIndexInPost: idx,
+                postImageCount: images.count
+            )
+        }
+    }
+}
+
+@MainActor
+private final class PawchiveSlideImageCache: ObservableObject {
+    private let cache = NSCache<NSString, UIImage>()
+    private var loads: [String: (id: UUID, task: Task<UIImage, Error>)] = [:]
+
+    init() {
+        cache.totalCostLimit = 96 * 1024 * 1024
+        cache.countLimit = 10
+    }
+
+    func cached(ref: String) -> UIImage? {
+        cache.object(forKey: ref as NSString)
+    }
+
+    func image(ref: String, api: API) async throws -> UIImage {
+        try Task.checkCancellation()
+        let key = ref as NSString
+        if let hit = cache.object(forKey: key) { return hit }
+
+        let id: UUID
+        let task: Task<UIImage, Error>
+        if let existing = loads[ref] {
+            (id, task) = existing
+        } else {
+            id = UUID()
+            task = Task {
+                let data = try await api.pawchiveMediaData(ref: ref)
+                return try await decodedImage(data, maxPixels: 4096, minWidth: 1600)
+            }
+            loads[ref] = (id, task)
+        }
+
+        defer {
+            if loads[ref]?.id == id { loads[ref] = nil }
+        }
+        let decoded = try await task.value
+        if loads[ref]?.id == id, let cg = decoded.cgImage {
+            cache.setObject(decoded, forKey: key, cost: cg.bytesPerRow * cg.height)
+        }
+        try Task.checkCancellation()
+        return decoded
+    }
+
+    func prefetch(refs: [String], api: API) async {
+        await withTaskGroup(of: Void.self) { group in
+            for ref in refs {
+                group.addTask { _ = try? await self.image(ref: ref, api: api) }
+            }
+        }
+    }
+
+    func cancelLoads(keeping refs: Set<String> = []) {
+        for key in Array(loads.keys) where !refs.contains(key) {
+            loads.removeValue(forKey: key)?.task.cancel()
+        }
+    }
+}
+
+private struct PawchiveImageReaderView: View {
+    let capabilities: PawchiveCapabilities?
+    let onSubmittedJob: (String) -> Void
+
+    @EnvironmentObject private var shelf: Shelf
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("pawchiveImageReadAsStrip") private var readAsStrip = false
+    @StateObject private var session: PawchiveImageFeedSession
+    @StateObject private var slideCache = PawchiveSlideImageCache()
+
+    @State private var chromeVisible = false
+    @State private var safeInsets = WindowSafeAreaObserver.currentInsets()
+    @State private var jump: Int
+    @State private var jumpRevision = 0
+    @State private var scrubbingIndex: Double?
+    @State private var showingIndexInput = false
+    @State private var indexInputText = ""
+    @State private var downloadTargetPost: PawchivePost?
+    @State private var lastObservedPostID: String
+    @State private var toastText: String?
+    @State private var toastTask: Task<Void, Never>?
+
+    init(
+        initialPost: PawchivePost,
+        initialAttachment: PawchiveAttachment,
+        feedContext: PawchivePostFeedContext?,
+        capabilities: PawchiveCapabilities?,
+        onSubmittedJob: @escaping (String) -> Void
+    ) {
+        let initialSession = PawchiveImageFeedSession(
+            initialPost: initialPost,
+            initialAttachment: initialAttachment,
+            feedContext: feedContext
+        )
+        _session = StateObject(wrappedValue: initialSession)
+        _jump = State(initialValue: initialSession.currentIndex)
+        _lastObservedPostID = State(initialValue: initialPost.id)
+        self.capabilities = capabilities
+        self.onSubmittedJob = onSubmittedJob
+    }
+
+    private var pillText: String? {
+        guard let slide = session.currentSlide else { return nil }
+        return "\(slide.imageIndexInPost + 1) / \(slide.postImageCount) · \(slide.post.displayTitle)"
+    }
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            if readAsStrip {
+                ComicStrip(
+                    source: .pawchive(refs: session.slides.compactMap(\.mediaRef)),
+                    api: shelf.api,
+                    dimensions: Array(repeating: nil, count: session.slides.count),
+                    initial: session.currentIndex,
+                    jump: jump,
+                    jumpRevision: jumpRevision,
+                    itemSpacing: 4,
+                    hasMoreBottom: session.hasMorePosts,
+                    isLoadingBottom: session.loadingNextPost,
+                    bottomPullPrompt: session.nextPostCandidateTitle.map { "继续上拉加载下一帖：\($0)" } ?? "继续上拉加载下一帖",
+                    bottomPullReadyPrompt: session.nextPostCandidateTitle.map { "松手加载下一帖：\($0)" } ?? "松手加载下一帖",
+                    bottomLoadingPrompt: "正在加载下一帖图片…",
+                    bottomExhaustedPrompt: session.slides.isEmpty ? nil : "已看完所有含图帖子",
+                    onPage: { current in
+                        if session.slides.indices.contains(current), session.currentIndex != current {
+                            session.currentIndex = current
+                        }
+                    },
+                    onTapChrome: toggleChrome,
+                    onPullBottomTrigger: {
+                        Task { await session.loadNextImagePost(api: shelf.api) }
+                    }
+                )
+                .ignoresSafeArea()
+            } else if !session.slides.isEmpty {
+                HorizontalPager(ids: session.slides.map(\.id), index: $session.currentIndex, accessibilityID: "pawchiveImagePager") { idx in
+                    let slide = session.slides[idx]
+                    PawchiveSlidePage(
+                        slide: slide,
+                        isCurrent: idx == session.currentIndex,
+                        api: shelf.api,
+                        cache: slideCache,
+                        toggleChrome: toggleChrome
+                    )
+                }
+                .ignoresSafeArea()
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(WindowSafeAreaObserver { safeInsets = $0 })
+        .overlay(alignment: .top) {
+            VStack(spacing: 10) {
+                if chromeVisible {
+                    ReaderTopBar(
+                        pillText: pillText,
+                        safeInsets: safeInsets,
+                        onClose: { dismiss() }
+                    ) {
+                        HStack(spacing: 8) {
+                            if let activePost = session.currentSlide?.post {
+                                Button {
+                                    downloadTargetPost = activePost
+                                } label: {
+                                    Image(systemName: "arrow.down.circle")
+                                        .font(.system(size: 16, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 40, height: 40)
+                                        .background(ReaderChromeStyle.frostedCircle)
+                                        .contentShape(Circle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("下载当前帖子")
+                                .accessibilityIdentifier("pawchive-reader-download-post")
+                            }
+                            ImageReadingModeMenu(readAsStrip: $readAsStrip)
+                        }
+                    }
+                    .transition(.opacity)
+                }
+                if let toastText {
+                    Text(toastText)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .background(ReaderChromeStyle.frostedCapsule)
+                        .padding(.top, chromeVisible ? 0 : safeInsets.top + 10)
+                        .transition(.opacity)
+                }
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if chromeVisible, session.slides.count > 1 {
+                ReaderPageBar(
+                    currentPage: min(session.currentIndex, session.slides.count - 1),
+                    count: session.slides.count,
+                    rightToLeft: false,
+                    safeInsets: safeInsets,
+                    scrubbingPage: $scrubbingIndex,
+                    onStep: { go(session.currentIndex + $0, animated: true) },
+                    onJump: { go($0, animated: false) },
+                    onRequestInput: { activeIndex in
+                        indexInputText = "\(activeIndex + 1)"
+                        showingIndexInput = true
+                    }
+                )
+                .transition(.opacity)
+            }
+        }
+        .ignoresSafeArea()
+        .statusBarHidden(!chromeVisible)
+        .persistentSystemOverlays(chromeVisible ? .automatic : .hidden)
+        .environment(\.colorScheme, .dark)
+        .sheet(item: $downloadTargetPost) { target in
+            PawchiveDownloadPreviewSheet(
+                selections: [
+                    PawchiveDownloadSelection(
+                        service: target.service,
+                        creatorId: target.creatorId,
+                        postId: target.postId,
+                        attachmentKeys: nil
+                    )
+                ],
+                capabilities: capabilities
+            ) { jobID in
+                onSubmittedJob(jobID)
+                dismiss()
+            }
+        }
+        .alert("跳转到指定图片", isPresented: $showingIndexInput) {
+            TextField("1–\(session.slides.count)", text: $indexInputText)
+                .keyboardType(.numberPad)
+            Button("取消", role: .cancel) {}
+            Button("跳转") {
+                if let typed = Int(indexInputText.trimmingCharacters(in: .whitespacesAndNewlines)), !session.slides.isEmpty {
+                    go(min(max(0, typed - 1), session.slides.count - 1), animated: false)
+                }
+            }
+        } message: {
+            Text("请输入 1 到 \(session.slides.count) 之间的序号。")
+        }
+        .onChange(of: readAsStrip) { _, isStrip in
+            if isStrip {
+                jump = session.currentIndex
+                jumpRevision += 1
+            }
+        }
+        .onChange(of: session.currentIndex) { _, newIdx in
+            guard session.slides.indices.contains(newIdx) else { return }
+            let post = session.slides[newIdx].post
+            if post.id != lastObservedPostID {
+                lastObservedPostID = post.id
+                showPostToast("已切换：\(post.displayTitle)")
+            }
+        }
+        .task(id: "\(session.currentIndex)/\(session.slides.count)/\(readAsStrip)") {
+            guard !readAsStrip else { return }
+            if session.currentIndex >= session.slides.count - 2 && session.hasMorePosts && !session.loadingNextPost {
+                await session.loadNextImagePost(api: shelf.api)
+            }
+            let keepRefs = Set(
+                (max(0, session.currentIndex - 1)...min(max(0, session.slides.count - 1), session.currentIndex + 2))
+                    .compactMap { session.slides[$0].mediaRef }
+            )
+            slideCache.cancelLoads(keeping: keepRefs)
+            let aheadIndices = (session.currentIndex + 1)...min(max(0, session.slides.count - 1), session.currentIndex + 2)
+            let prefetchRefs = aheadIndices.compactMap { idx -> String? in
+                guard session.slides.indices.contains(idx) else { return nil }
+                return session.slides[idx].mediaRef
+            }
+            if !prefetchRefs.isEmpty {
+                await slideCache.prefetch(refs: prefetchRefs, api: shelf.api)
+            }
+        }
+        .onDisappear {
+            toastTask?.cancel()
+            slideCache.cancelLoads()
+        }
+    }
+
+    private func toggleChrome() {
+        withAnimation(.easeInOut(duration: 0.2)) {
+            chromeVisible.toggle()
+        }
+    }
+
+    private func go(_ target: Int, animated: Bool) {
+        guard session.slides.indices.contains(target), target != session.currentIndex else { return }
+        if readAsStrip {
+            session.currentIndex = target
+            jump = target
+            jumpRevision += 1
+        } else if animated {
+            withAnimation(.easeInOut(duration: 0.25)) {
+                session.currentIndex = target
+            }
+        } else {
+            session.currentIndex = target
+        }
+    }
+
+    private func showPostToast(_ text: String) {
+        toastTask?.cancel()
+        withAnimation(.easeInOut(duration: 0.2)) {
+            toastText = text
+        }
+        toastTask = Task {
+            try? await Task.sleep(for: .seconds(1.6))
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                withAnimation(.easeInOut(duration: 0.25)) {
+                    toastText = nil
+                }
             }
         }
     }
 }
 
-private struct PawchiveZoomImageCanvas: UIViewRepresentable {
-    let image: UIImage
+private struct PawchiveSlidePage: View {
+    let slide: PawchiveImageSlide
+    let isCurrent: Bool
+    let api: API
+    @ObservedObject var cache: PawchiveSlideImageCache
+    let toggleChrome: () -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    @State private var loaded: UIImage?
+    @State private var error: String?
+    @State private var retryTick = 0
 
-    func makeUIView(context: Context) -> UIScrollView {
-        let scroll = UIScrollView()
-        scroll.minimumZoomScale = 1
-        scroll.maximumZoomScale = 5
-        scroll.bouncesZoom = false
-        scroll.backgroundColor = .black
-        scroll.delegate = context.coordinator
-
-        let imageView = context.coordinator.imageView
-        imageView.image = image
-        imageView.contentMode = .scaleAspectFit
-        imageView.translatesAutoresizingMaskIntoConstraints = false
-        scroll.addSubview(imageView)
-
-        NSLayoutConstraint.activate([
-            imageView.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
-            imageView.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor),
-            imageView.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
-            imageView.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
-            imageView.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
-            imageView.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor)
-        ])
-        return scroll
+    private var image: UIImage? {
+        if let loaded { return loaded }
+        if let ref = slide.mediaRef { return cache.cached(ref: ref) }
+        return nil
     }
 
-    func updateUIView(_ scroll: UIScrollView, context: Context) {
-        context.coordinator.imageView.image = image
-    }
-
-    final class Coordinator: NSObject, UIScrollViewDelegate {
-        let imageView = UIImageView()
-        func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
+    var body: some View {
+        ZStack {
+            Color.black
+            if let image {
+                ZoomCanvas(
+                    image: image,
+                    canTurn: false,
+                    rightToLeft: false,
+                    isCurrent: isCurrent,
+                    move: { _ in },
+                    toggleChrome: toggleChrome,
+                    onZoomChange: nil
+                )
+                .accessibilityLabel(slide.attachment.filename)
+                .accessibilityIdentifier(isCurrent ? "readerImage" : "readerImage-\(slide.id)")
+            } else if let error {
+                RetryView(message: error) { retryTick += 1 }
+                    .environment(\.colorScheme, .dark)
+            } else {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: toggleChrome)
+                    .overlay { ProgressView().tint(.white) }
+            }
+        }
+        .ignoresSafeArea()
+        .onDisappear { loaded = nil }
+        .task(id: "\(slide.id)/\(retryTick)") {
+            guard image == nil, let ref = slide.mediaRef else { return }
+            error = nil
+            do {
+                let decoded = try await cache.image(ref: ref, api: api)
+                try Task.checkCancellation()
+                loaded = decoded
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.error = error.localizedDescription
+            }
+        }
     }
 }
 

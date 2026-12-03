@@ -605,6 +605,7 @@ struct PlayerView: View {
     let media: Media
     var isActive: Bool = true
     var positionText: String? = nil
+    var safeInsets: EdgeInsets = .init()
     var onClose: (() -> Void)? = nil
     var onChromeChange: ((Bool) -> Void)? = nil
     var onVideoEnded: ((VideoPlaybackOrder) -> Void)? = nil
@@ -618,6 +619,7 @@ struct PlayerView: View {
         media: Media,
         isActive: Bool = true,
         positionText: String? = nil,
+        safeInsets: EdgeInsets = .init(),
         onClose: (() -> Void)? = nil,
         onChromeChange: ((Bool) -> Void)? = nil,
         onVideoEnded: ((VideoPlaybackOrder) -> Void)? = nil
@@ -625,6 +627,7 @@ struct PlayerView: View {
         self.media = media
         self.isActive = isActive
         self.positionText = positionText
+        self.safeInsets = safeInsets
         self.onClose = onClose
         self.onChromeChange = onChromeChange
         self.onVideoEnded = onVideoEnded
@@ -656,6 +659,7 @@ struct PlayerView: View {
                     playback: playback,
                     isActive: isActive,
                     positionText: positionText,
+                    safeInsets: safeInsets,
                     onClose: onClose,
                     onChromeChange: onChromeChange,
                     onVideoEnded: onVideoEnded
@@ -694,6 +698,7 @@ private struct VideoPlayerDeck: View {
     @ObservedObject var playback: Playback
     let isActive: Bool
     let positionText: String?
+    let safeInsets: EdgeInsets
     let onClose: (() -> Void)?
     let onChromeChange: ((Bool) -> Void)?
     let onVideoEnded: ((VideoPlaybackOrder) -> Void)?
@@ -732,6 +737,7 @@ private struct VideoPlayerDeck: View {
                 onDoubleTapCenter: handleCenterDoubleTap,
                 onLongPressChanged: handleLongPressChanged
             )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .ignoresSafeArea()
             .accessibilityIdentifier("nativePlayer")
 
@@ -744,6 +750,7 @@ private struct VideoPlayerDeck: View {
 
             if let error = playback.problem {
                 RetryView(message: error, action: retry)
+                    .padding(safeInsets)
                     .preferredColorScheme(.dark)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Color.black.ignoresSafeArea())
@@ -764,7 +771,7 @@ private struct VideoPlayerDeck: View {
                     .padding(.vertical, 8)
                     .background(.black.opacity(0.62), in: Capsule())
                     .overlay(Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 0.5))
-                    .padding(.top, 14)
+                    .padding(.top, safeInsets.top + 14)
                     Spacer()
                 }
                 .transition(.opacity.combined(with: .scale(scale: 0.94)))
@@ -778,7 +785,7 @@ private struct VideoPlayerDeck: View {
                         .padding(.vertical, 8)
                         .background(.black.opacity(0.65), in: Capsule())
                         .overlay(Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 0.5))
-                        .padding(.top, 14)
+                        .padding(.top, safeInsets.top + 14)
                     Spacer()
                 }
                 .transition(.opacity.combined(with: .scale(scale: 0.94)))
@@ -827,6 +834,7 @@ private struct VideoPlayerDeck: View {
             }
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .ignoresSafeArea()
         .onChange(of: rate, initial: true) { _, newRate in
             playback.setRate(newRate)
         }
@@ -901,8 +909,9 @@ private struct VideoPlayerDeck: View {
 
             Spacer()
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 10)
+        .padding(.leading, safeInsets.leading + 16)
+        .padding(.trailing, safeInsets.trailing + 16)
+        .padding(.top, safeInsets.top + 10)
         .padding(.bottom, 16)
         .background {
             if showControls && playback.problem == nil {
@@ -1020,9 +1029,10 @@ private struct VideoPlayerDeck: View {
                     .accessibilityLabel(orientation.isLandscape ? "退出横屏" : "横屏全屏")
                 }
             }
-            .padding(.horizontal, 16)
+            .padding(.leading, safeInsets.leading + 16)
+            .padding(.trailing, safeInsets.trailing + 16)
             .padding(.top, 20)
-            .padding(.bottom, 12)
+            .padding(.bottom, safeInsets.bottom + 12)
             .background {
                 LinearGradient(
                     colors: [.clear, .black.opacity(0.75)],
@@ -1053,7 +1063,8 @@ private struct VideoPlayerDeck: View {
             }
             .frame(maxWidth: .infinity)
         }
-        .padding(.horizontal, 16)
+        .padding(.leading, safeInsets.leading + 16)
+        .padding(.trailing, safeInsets.trailing + 16)
         .allowsHitTesting(false)
     }
 

@@ -96,11 +96,210 @@ private struct MediaDiscardResult: Decodable {
     let cleanupError: String?
 }
 
+struct MediaFeedContext: Equatable {
+    let favorites: Bool
+    let filter: Filter
+    let seed: Int
+    let pageOffset: Int
+    let pageTotal: Int?
+}
+
+@MainActor
+final class MediaFeedSession: ObservableObject {
+    @Published var items: [Media]
+    @Published var index: Int
+    @Published var loadingBefore = false
+    @Published var loadingAfter = false
+    @Published private(set) var hasMoreBefore: Bool
+    @Published private(set) var hasMoreAfter: Bool
+
+    let mediaType: String
+    private let context: MediaFeedContext?
+    private var mixedStartOffset: Int
+    private var mixedEndOffset: Int
+    private var mixedTotal: Int?
+    private var knownIDs: Set<Int>
+
+    init(first: Media, neighbors: [Media], context: MediaFeedContext?) {
+        self.mediaType = first.mediaType
+        self.context = context
+
+        let resolvedItems: [Media]
+        let resolvedIndex: Int
+        let matching = neighbors.filter { $0.mediaType == first.mediaType }
+        if !matching.isEmpty, let initialIndex = matching.firstIndex(where: { $0.id == first.id }) {
+            resolvedItems = matching
+            resolvedIndex = initialIndex
+        } else {
+            resolvedItems = [first]
+            resolvedIndex = 0
+        }
+        self.items = resolvedItems
+        self.index = resolvedIndex
+        self.knownIDs = Set(resolvedItems.map(\.id))
+
+        if let context, !neighbors.isEmpty, neighbors.contains(where: { $0.id == first.id }) {
+            self.mixedStartOffset = max(0, context.pageOffset)
+            let endOffset = max(0, context.pageOffset) + neighbors.count
+            self.mixedEndOffset = endOffset
+            self.mixedTotal = context.pageTotal
+            self.hasMoreBefore = context.pageOffset > 0
+            if let total = context.pageTotal {
+                self.hasMoreAfter = endOffset < total
+            } else {
+                self.hasMoreAfter = !neighbors.isEmpty
+            }
+        } else {
+            self.mixedStartOffset = 0
+            self.mixedEndOffset = 0
+            self.mixedTotal = nil
+            self.hasMoreBefore = false
+            self.hasMoreAfter = false
+        }
+    }
+
+    var current: Media {
+        items[max(0, min(index, items.count - 1))]
+    }
+
+    func positionText(for localIndex: Int) -> String? {
+        guard items.indices.contains(localIndex) else { return nil }
+        if let context, context.filter.kind?.rawValue == mediaType {
+            let globalPos = mixedStartOffset + localIndex + 1
+            if let mixedTotal, mixedTotal > 0 {
+                return "\(globalPos) / \(mixedTotal)"
+            }
+            return hasMoreAfter ? "\(globalPos) / \(mixedEndOffset)+" : "\(globalPos) / \(mixedEndOffset)"
+        }
+        guard items.count > 1 || hasMoreBefore || hasMoreAfter else { return nil }
+        return "\(localIndex + 1) / \(items.count)\(hasMoreAfter ? "+" : "")"
+    }
+
+    func adjacentTitle(offset delta: Int) -> String? {
+        let target = index + delta
+        guard items.indices.contains(target) else { return nil }
+        return items[target].title
+    }
+
+    func ensureNeighbors(around idx: Int, api: API, allowBefore: Bool = true) async {
+        if hasMoreAfter && !loadingAfter && idx >= items.count - 5 {
+            await loadAfterChunk(api: api)
+        }
+        if allowBefore && hasMoreBefore && !loadingBefore && idx <= 4 {
+            await loadBeforeChunk(api: api)
+        }
+    }
+
+    func stepManga(by delta: Int, api: API) async -> Bool {
+        if delta > 0 {
+            if !items.indices.contains(index + 1) && hasMoreAfter && !loadingAfter {
+                await loadAfterChunk(api: api)
+            }
+            guard items.indices.contains(index + 1) else { return false }
+            index += 1
+            return true
+        }
+        if delta < 0 {
+            if !items.indices.contains(index - 1) && hasMoreBefore && !loadingBefore {
+                await loadBeforeChunk(api: api)
+            }
+            guard items.indices.contains(index - 1) else { return false }
+            index -= 1
+            return true
+        }
+        return false
+    }
+
+    func loadAfterChunk(api: API) async {
+        guard let context, hasMoreAfter, !loadingAfter else { return }
+        loadingAfter = true
+        defer { loadingAfter = false }
+
+        let baseQuery = context.filter.apiQueryItems(favorites: context.favorites, seed: context.seed)
+        let batchLimit = context.filter.kind == nil ? 100 : 36
+        let maxBatches = context.filter.kind == nil ? 4 : 1
+
+        var cursor = mixedEndOffset
+        var total = mixedTotal
+        var appended: [Media] = []
+        var moreAfter = hasMoreAfter
+
+        for _ in 0..<maxBatches {
+            let pagination = [
+                URLQueryItem(name: "offset", value: String(cursor)),
+                URLQueryItem(name: "limit", value: String(batchLimit))
+            ]
+            guard let (data, response) = try? await api.data("media", query: baseQuery + pagination),
+                  let page = try? api.decode([Media].self, data),
+                  !Task.isCancelled else { return }
+            total = response.value(forHTTPHeaderField: "X-Total-Count").flatMap(Int.init) ?? total
+            cursor += page.count
+            mixedEndOffset = cursor
+            mixedTotal = total
+
+            for item in page where item.mediaType == mediaType && knownIDs.insert(item.id).inserted {
+                appended.append(item)
+            }
+            moreAfter = !page.isEmpty && (total.map { cursor < $0 } ?? (page.count == batchLimit))
+            if appended.count >= 12 || !moreAfter { break }
+        }
+
+        hasMoreAfter = moreAfter
+        if !appended.isEmpty {
+            items.append(contentsOf: appended)
+        }
+    }
+
+    func loadBeforeChunk(api: API) async {
+        guard let context, hasMoreBefore, !loadingBefore, mixedStartOffset > 0 else { return }
+        loadingBefore = true
+        defer { loadingBefore = false }
+
+        let baseQuery = context.filter.apiQueryItems(favorites: context.favorites, seed: context.seed)
+        let batchLimit = context.filter.kind == nil ? 100 : 36
+        let maxBatches = context.filter.kind == nil ? 4 : 1
+
+        var cursor = mixedStartOffset
+        var prepended: [Media] = []
+
+        for _ in 0..<maxBatches where cursor > 0 {
+            let batchStart = max(0, cursor - batchLimit)
+            let actualLimit = cursor - batchStart
+            guard actualLimit > 0 else { break }
+            let pagination = [
+                URLQueryItem(name: "offset", value: String(batchStart)),
+                URLQueryItem(name: "limit", value: String(actualLimit))
+            ]
+            guard let (data, _) = try? await api.data("media", query: baseQuery + pagination),
+                  let page = try? api.decode([Media].self, data),
+                  !Task.isCancelled else { return }
+            if page.isEmpty {
+                cursor = 0
+                break
+            }
+            let matched = page.filter { $0.mediaType == mediaType && knownIDs.insert($0.id).inserted }
+            prepended = matched + prepended
+            cursor = batchStart
+            mixedStartOffset = cursor
+            if prepended.count >= 12 || cursor == 0 { break }
+        }
+
+        mixedStartOffset = cursor
+        hasMoreBefore = cursor > 0
+        if !prepended.isEmpty {
+            items = prepended + items
+            index += prepended.count
+        }
+    }
+}
+
 struct MediaDetail: View {
     let id: Int
     var neighbors: [Media] = []
+    var feedContext: MediaFeedContext? = nil
     @EnvironmentObject private var shelf: Shelf
     @Environment(\.dismiss) private var dismiss
+    @State private var activeMediaID: Int?
     @State private var record: MediaDetailRecord?
     @State private var message: String?
     @State private var notice: String?
@@ -117,6 +316,7 @@ struct MediaDetail: View {
     @State private var discardPreview: MediaDiscardPreview?
     @State private var showingDiscard = false
 
+    private var displayedID: Int { activeMediaID ?? id }
     private var isAdmin: Bool { shelf.api.identity?.account.isAdmin == true }
 
     var body: some View {
@@ -154,10 +354,18 @@ struct MediaDetail: View {
                 .fullScreenCover(item: $viewerLaunch, onDismiss: {
                     Task { await refreshAfterViewer() }
                 }) { launch in
-                    MediaStage(first: record.media, neighbors: neighbors, initialPage: launch.startPage) { viewerLaunch = nil }
-                        // The immersive stage draws its own black backdrop and fades it while being
-                        // dragged away, so the detail page shows through like a navigation pop.
-                        .presentationBackground(record.media.kind == .audio ? AnyShapeStyle(Color(.systemBackground)) : AnyShapeStyle(Color.clear))
+                    MediaStage(
+                        first: record.media,
+                        neighbors: neighbors,
+                        feedContext: feedContext,
+                        initialPage: launch.startPage,
+                        onCurrentMediaChange: { activeMediaID = $0 }
+                    ) {
+                        viewerLaunch = nil
+                    }
+                    // The immersive stage draws its own black backdrop and fades it while being
+                    // dragged away, so the detail page shows through like a navigation pop.
+                    .presentationBackground(record.media.kind == .audio ? AnyShapeStyle(Color(.systemBackground)) : AnyShapeStyle(Color.clear))
                 }
             } else if let message { RetryView(message: message) { retry += 1 } }
             else { ProgressView() }
@@ -385,9 +593,10 @@ struct MediaDetail: View {
     }
 
     @MainActor private func load() async {
+        let targetID = displayedID
         message = nil
         do {
-            let result = try await shelf.api.get(MediaDetailRecord.self, "mobile/media/\(id)")
+            let result = try await shelf.api.get(MediaDetailRecord.self, "mobile/media/\(targetID)")
             try Task.checkCancellation()
             if !saving { record = result }
             if result.media.kind == .manga {
@@ -395,10 +604,12 @@ struct MediaDetail: View {
                     mangaPageCount = known
                 } else {
                     struct PageCountReply: Decodable { let totalPages: Int }
-                    if let pages = try? await shelf.api.get(PageCountReply.self, "mobile/manga/\(id)/pages"), !Task.isCancelled {
+                    if let pages = try? await shelf.api.get(PageCountReply.self, "mobile/manga/\(targetID)/pages"), !Task.isCancelled {
                         mangaPageCount = pages.totalPages
                     }
                 }
+            } else {
+                mangaPageCount = nil
             }
         } catch { if !Task.isCancelled { message = error.localizedDescription } }
     }
@@ -417,10 +628,16 @@ struct MediaDetail: View {
     }
 
     @MainActor private func refreshAfterViewer() async {
+        let targetID = displayedID
+        if targetID != record?.media.id {
+            await load()
+            shelf.revision += 1
+            return
+        }
         // Refresh silently without toggling `saving`, avoiding button disable flicker on dismiss.
         // New rows (last position, last opened) ease in instead of pushing the page in one frame.
         do {
-            let updated = try await shelf.fetchMedia(id)
+            let updated = try await shelf.fetchMedia(targetID)
             try Task.checkCancellation()
             if !saving {
                 withAnimation(.easeInOut(duration: 0.25)) {
@@ -434,21 +651,23 @@ struct MediaDetail: View {
     }
 
     @MainActor private func update(_ fields: [String: Any]) async {
+        let targetID = displayedID
         await perform {
-            let data = try await shelf.api.data("media/\(id)", method: "PATCH", body: fields).0
+            let data = try await shelf.api.data("media/\(targetID)", method: "PATCH", body: fields).0
             record = try shelf.api.decode(MediaDetailRecord.self, data)
             shelf.revision += 1
         }
     }
 
     @MainActor private func recheck() async {
+        let targetID = displayedID
         await perform {
             do {
-                let data = try await shelf.api.data("media/\(id)/recheck", method: "POST").0
+                let data = try await shelf.api.data("media/\(targetID)/recheck", method: "POST").0
                 record = try shelf.api.decode(MediaDetailRecord.self, data)
                 notice = "已重新检查文件。"
             } catch let error as ServerError where error.status == 404 {
-                if let refreshed = try? await shelf.api.get(MediaDetailRecord.self, "mobile/media/\(id)") {
+                if let refreshed = try? await shelf.api.get(MediaDetailRecord.self, "mobile/media/\(targetID)") {
                     record = refreshed
                 }
                 shelf.revision += 1
@@ -459,12 +678,13 @@ struct MediaDetail: View {
     }
 
     @MainActor private func regenerateThumbnail(previous: String?) async {
+        let targetID = displayedID
         await perform {
-            _ = try await shelf.api.data("media/\(id)/regenerate-thumbnail", method: "POST")
+            _ = try await shelf.api.data("media/\(targetID)/regenerate-thumbnail", method: "POST")
             notice = "已提交缩略图刷新。"
             for _ in 0..<6 {
                 try await Task.sleep(for: .seconds(1))
-                let result = try await shelf.api.get(MediaDetailRecord.self, "mobile/media/\(id)")
+                let result = try await shelf.api.get(MediaDetailRecord.self, "mobile/media/\(targetID)")
                 if result.media.coverPath != previous {
                     record = result
                     shelf.revision += 1
@@ -477,17 +697,19 @@ struct MediaDetail: View {
     }
 
     @MainActor private func previewDiscard() async {
+        let targetID = displayedID
         await perform {
             let data = try await shelf.api.data("discard/preview", method: "POST",
-                                                body: ["kind": "media", "target_id": id]).0
+                                                body: ["kind": "media", "target_id": targetID]).0
             discardPreview = try shelf.api.decode(MediaDiscardPreview.self, data)
             showingDiscard = true
         }
     }
 
     @MainActor private func discard(_ preview: MediaDiscardPreview) async {
+        let targetID = displayedID
         await perform {
-            let body: [String: Any] = ["kind": "media", "target_id": id, "confirm": true, "preview_hash": preview.previewHash]
+            let body: [String: Any] = ["kind": "media", "target_id": targetID, "confirm": true, "preview_hash": preview.previewHash]
             do {
                 let data = try await shelf.api.data("discard", method: "POST", body: body).0
                 let result = try shelf.api.decode(MediaDiscardResult.self, data)
@@ -696,31 +918,40 @@ private struct StageBackdrop: View {
 }
 
 private struct MediaStage: View {
-    let lineup: [Media]
     let initialPage: Int?
+    let onCurrentMediaChange: (Int) -> Void
     let close: () -> Void
+    @EnvironmentObject private var shelf: Shelf
+    @StateObject private var session: MediaFeedSession
     @ObservedObject private var orientation = OrientationLock.shared
+    @AppStorage("imageReadAsStrip") private var imageStrip = false
     @StateObject private var motion = StageMotion()
-    @State private var index: Int
     @State private var chromeVisible = false
     @State private var imageZoomed = false
+    @State private var stageSafeInsets = Self.currentWindowSafeInsets()
+    @State private var mangaOverrideInitialPage: Int?
+    @State private var steppingManga = false
 
-    init(first: Media, neighbors: [Media], initialPage: Int? = nil, close: @escaping () -> Void) {
-        let candidates = neighbors.filter { $0.mediaType == first.mediaType }
-        if (first.kind == .video || first.kind == .image), let n = candidates.firstIndex(where: { $0.id == first.id }) {
-            self.lineup = candidates
-            _index = State(initialValue: n)
-        } else { lineup = [first]; _index = State(initialValue: 0) }
+    init(
+        first: Media,
+        neighbors: [Media],
+        feedContext: MediaFeedContext? = nil,
+        initialPage: Int? = nil,
+        onCurrentMediaChange: @escaping (Int) -> Void,
+        close: @escaping () -> Void
+    ) {
+        _session = StateObject(wrappedValue: MediaFeedSession(first: first, neighbors: neighbors, context: feedContext))
         self.initialPage = initialPage
+        self.onCurrentMediaChange = onCurrentMediaChange
         self.close = close
     }
 
-    private var current: Media { lineup[index] }
+    private var current: Media { session.current }
 
     private var canPullDownToDismiss: Bool {
         switch current.kind {
         case .video: !orientation.isLandscape
-        case .image: !imageZoomed
+        case .image: !imageZoomed && !imageStrip
         default: false
         }
     }
@@ -740,10 +971,11 @@ private struct MediaStage: View {
                 }
                 .tint(.heAccent)
             } else {
-                GeometryReader { proxy in
+                GeometryReader { screen in
                     ZStack {
                         StageBackdrop(motion: motion)
-                        immersiveContent(safeInsets: proxy.safeAreaInsets)
+                        immersiveContent(safeInsets: stageSafeInsets)
+                            .frame(width: screen.size.width, height: screen.size.height)
                             .modifier(StageMotionEffect(motion: motion))
                             .overlay(alignment: .leading) {
                                 EdgeBackSwipeZone(onDrag: edgeDragChanged, onEnd: edgeDragEnded)
@@ -752,15 +984,24 @@ private struct MediaStage: View {
                             }
                             .simultaneousGesture(pullDownGesture, including: canPullDownToDismiss ? .all : .subviews)
                     }
-                    .frame(width: proxy.size.width, height: proxy.size.height)
-                    .onAppear { motion.size = proxy.size }
-                    .onChange(of: proxy.size) { _, size in motion.size = size }
+                    .frame(width: screen.size.width, height: screen.size.height)
+                    .background(WindowSafeAreaObserver { stageSafeInsets = $0 })
+                    .onAppear {
+                        motion.size = screen.size
+                        stageSafeInsets = Self.currentWindowSafeInsets()
+                    }
+                    .onChange(of: screen.size) { _, size in
+                        motion.size = size
+                        stageSafeInsets = Self.currentWindowSafeInsets()
+                    }
                 }
+                .ignoresSafeArea()
                 .statusBarHidden(!chromeVisible)
                 .persistentSystemOverlays(chromeVisible ? .automatic : .hidden)
                 .tint(.white)
                 .onAppear {
                     chromeVisible = false
+                    onCurrentMediaChange(current.id)
                     if current.kind == .video { orientation.enterVideoPortrait() }
                     if motion.presence < 1 {
                         withAnimation(.easeOut(duration: 0.22)) { motion.presence = 1 }
@@ -769,7 +1010,22 @@ private struct MediaStage: View {
                 .onDisappear {
                     if current.kind == .video { orientation.restoreDefault() }
                 }
-                .onChange(of: index) { _, _ in
+                .task(id: "\(session.index)/\(session.items.count)/\(imageStrip)") {
+                    await session.ensureNeighbors(
+                        around: session.index,
+                        api: shelf.api,
+                        allowBefore: !(current.kind == .image && imageStrip)
+                    )
+                }
+                .onChange(of: session.index) { _, _ in
+                    imageZoomed = false
+                    onCurrentMediaChange(current.id)
+                    if !motion.dismissing {
+                        motion.offset = .zero
+                        motion.drag = .none
+                    }
+                }
+                .onChange(of: imageStrip) { _, _ in
                     imageZoomed = false
                     if !motion.dismissing {
                         motion.offset = .zero
@@ -784,75 +1040,97 @@ private struct MediaStage: View {
     private func immersiveContent(safeInsets: EdgeInsets) -> some View {
         switch current.kind {
         case .video:
-            TabView(selection: $index) {
-                // Same view structure for every page; the pager only builds the ones near the screen.
-                ForEach(Array(lineup.enumerated()), id: \.element.id) { idx, entry in
-                    Group {
-                        PlayerView(
-                            media: entry,
-                            isActive: idx == index,
-                            positionText: lineup.count > 1 ? "\(idx + 1) / \(lineup.count)" : nil,
-                            onClose: dismissStage,
-                            onChromeChange: { visible in
-                                if idx == index { chromeVisible = visible }
-                            },
-                            onVideoEnded: { order in
-                                guard idx == index, lineup.count > 1 else { return }
-                                switch order {
-                                case .loopOne:
-                                    break
-                                case .sequential:
-                                    withAnimation(.easeInOut(duration: 0.25)) {
-                                        index = (index + 1) % lineup.count
-                                    }
-                                case .shuffle:
-                                    let others = lineup.indices.filter { $0 != index }
-                                    if let nextIndex = others.randomElement() {
-                                        withAnimation(.easeInOut(duration: 0.25)) {
-                                            index = nextIndex
-                                        }
-                                    }
+            HorizontalPager(ids: session.items.map(\.id), index: $session.index, accessibilityID: "videoPager") { idx in
+                PlayerView(
+                    media: session.items[idx],
+                    isActive: idx == session.index,
+                    positionText: session.positionText(for: idx),
+                    safeInsets: safeInsets,
+                    onClose: dismissStage,
+                    onChromeChange: { visible in
+                        if idx == session.index { chromeVisible = visible }
+                    },
+                    onVideoEnded: { order in
+                        guard idx == session.index, session.items.count > 1 else { return }
+                        switch order {
+                        case .loopOne:
+                            break
+                        case .sequential:
+                            withAnimation(.easeInOut(duration: 0.25)) {
+                                session.index = (session.index + 1) % session.items.count
+                            }
+                        case .shuffle:
+                            let others = session.items.indices.filter { $0 != session.index }
+                            if let nextIndex = others.randomElement() {
+                                withAnimation(.easeInOut(duration: 0.25)) {
+                                    session.index = nextIndex
                                 }
                             }
-                        )
-                        .safeAreaPadding(safeInsets)
+                        }
                     }
-                    .tag(idx)
-                }
+                )
             }
-            .tabViewStyle(.page(indexDisplayMode: .never))
             .ignoresSafeArea()
-            .accessibilityIdentifier("videoPager")
         case .image:
-            TabView(selection: $index) {
-                ForEach(Array(lineup.enumerated()), id: \.element.id) { idx, entry in
-                    Group {
-                        ReaderView(
-                            media: entry,
-                            positionText: lineup.count > 1 ? "\(idx + 1) / \(lineup.count)" : nil,
-                            onClose: dismissStage,
-                            onChromeChange: { visible in
-                                if idx == index { chromeVisible = visible }
-                            },
-                            onZoomChange: { zoomed in
-                                if idx == index { imageZoomed = zoomed }
-                            }
-                        )
-                        .safeAreaPadding(safeInsets)
-                    }
-                    .tag(idx)
+            if imageStrip {
+                ImageStripView(
+                    items: session.items,
+                    index: $session.index,
+                    readAsStrip: $imageStrip,
+                    positionText: session.positionText(for: session.index),
+                    safeInsets: safeInsets,
+                    hasMoreBefore: session.hasMoreBefore,
+                    loadingBefore: session.loadingBefore,
+                    loadingAfter: session.loadingAfter,
+                    onLoadBefore: {
+                        Task { await session.loadBeforeChunk(api: shelf.api) }
+                    },
+                    onNearEnd: {
+                        Task { await session.ensureNeighbors(around: session.items.count - 1, api: shelf.api, allowBefore: false) }
+                    },
+                    onClose: dismissStage,
+                    onChromeChange: { chromeVisible = $0 }
+                )
+            } else {
+                HorizontalPager(ids: session.items.map(\.id), index: $session.index, accessibilityID: "imagePager") { idx in
+                    ReaderView(
+                        media: session.items[idx],
+                        positionText: session.positionText(for: idx),
+                        safeInsets: safeInsets,
+                        imageStrip: $imageStrip,
+                        onClose: dismissStage,
+                        onChromeChange: { visible in
+                            if idx == session.index { chromeVisible = visible }
+                        },
+                        onZoomChange: { zoomed in
+                            if idx == session.index { imageZoomed = zoomed }
+                        }
+                    )
                 }
+                .ignoresSafeArea()
             }
-            .tabViewStyle(.page(indexDisplayMode: .never))
-            .ignoresSafeArea()
-            .accessibilityIdentifier("imagePager")
         case .manga:
             ReaderView(
                 media: current,
-                initialPage: initialPage,
+                initialPage: mangaOverrideInitialPage ?? initialPage,
+                safeInsets: safeInsets,
+                previousBookTitle: session.adjacentTitle(offset: -1),
+                nextBookTitle: session.adjacentTitle(offset: 1),
+                bookPositionText: session.positionText(for: session.index),
+                onStepBook: { delta in
+                    Task {
+                        guard !steppingManga else { return }
+                        steppingManga = true
+                        defer { steppingManga = false }
+                        if await session.stepManga(by: delta, api: shelf.api) {
+                            mangaOverrideInitialPage = 0
+                        }
+                    }
+                },
                 onClose: dismissStage,
                 onChromeChange: { chromeVisible = $0 }
             )
+            .id(current.id)
         case .audio:
             EmptyView()
         case nil:
@@ -866,11 +1144,21 @@ private struct MediaStage: View {
                         .frame(width: 40, height: 40)
                         .background(.black.opacity(0.55), in: Circle())
                 }
-                .padding(.top, 12).padding(.leading, 16)
+                .padding(.top, safeInsets.top + 12)
+                .padding(.leading, safeInsets.leading + 16)
                 .accessibilityIdentifier("closeViewer")
                 .accessibilityLabel("返回")
             }
         }
+    }
+
+    private static func currentWindowSafeInsets() -> EdgeInsets {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+        let insets = scene?.windows.first(where: \.isKeyWindow)?.safeAreaInsets
+            ?? scene?.windows.first?.safeAreaInsets
+            ?? .zero
+        return EdgeInsets(top: insets.top, leading: insets.left, bottom: insets.bottom, trailing: insets.right)
     }
 
 
@@ -1019,6 +1307,325 @@ private struct EdgeBackSwipeZone: UIViewRepresentable {
             default:
                 onEnd(0, 0)
             }
+        }
+    }
+}
+
+struct WindowSafeAreaObserver: UIViewRepresentable {
+    let onChange: (EdgeInsets) -> Void
+
+    static func currentInsets() -> EdgeInsets {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+        let insets = scene?.windows.first(where: \.isKeyWindow)?.safeAreaInsets
+            ?? scene?.windows.first?.safeAreaInsets
+            ?? .zero
+        return EdgeInsets(top: insets.top, leading: insets.left, bottom: insets.bottom, trailing: insets.right)
+    }
+
+    func makeUIView(context: Context) -> ObserverView {
+        let view = ObserverView()
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        view.onChange = onChange
+        return view
+    }
+
+    func updateUIView(_ uiView: ObserverView, context: Context) {
+        uiView.onChange = onChange
+    }
+
+    final class ObserverView: UIView {
+        var onChange: ((EdgeInsets) -> Void)?
+        private var lastReported: UIEdgeInsets?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            reportIfNeeded()
+        }
+
+        override func safeAreaInsetsDidChange() {
+            super.safeAreaInsetsDidChange()
+            reportIfNeeded()
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            reportIfNeeded()
+        }
+
+        private func reportIfNeeded() {
+            guard let window else { return }
+            let ui = window.safeAreaInsets
+            guard lastReported != ui else { return }
+            lastReported = ui
+            let insets = EdgeInsets(top: ui.top, leading: ui.left, bottom: ui.bottom, trailing: ui.right)
+            DispatchQueue.main.async { [weak self] in
+                self?.onChange?(insets)
+            }
+        }
+    }
+}
+
+struct HorizontalPager<ID: Hashable, Page: View>: UIViewControllerRepresentable {
+    let ids: [ID]
+    @Binding var index: Int
+    let accessibilityID: String
+    @ViewBuilder let makePage: (Int) -> Page
+
+    func makeUIViewController(context: Context) -> PagerViewController {
+        let pager = PagerViewController()
+        pager.view.accessibilityIdentifier = accessibilityID
+        pager.update(
+            ids: ids,
+            index: index,
+            makePage: makePage,
+            onIndexChange: { index = $0 },
+            animated: false
+        )
+        return pager
+    }
+
+    func updateUIViewController(_ pager: PagerViewController, context: Context) {
+        if pager.view.accessibilityIdentifier != accessibilityID {
+            pager.view.accessibilityIdentifier = accessibilityID
+        }
+        pager.update(
+            ids: ids,
+            index: index,
+            makePage: makePage,
+            onIndexChange: { index = $0 },
+            animated: context.transaction.animation != nil
+        )
+    }
+
+    static func dismantleUIViewController(_ pager: PagerViewController, coordinator: ()) {
+        pager.teardown()
+    }
+
+    final class PageHost: UIHostingController<Page> {
+        let itemID: ID
+
+        init(itemID: ID, rootView: Page) {
+            self.itemID = itemID
+            super.init(rootView: rootView)
+            safeAreaRegions = []
+            view.backgroundColor = .clear
+        }
+
+        @available(*, unavailable)
+        required init?(coder aDecoder: NSCoder) { nil }
+    }
+
+    final class PagerViewController: UIViewController, UIScrollViewDelegate {
+        private let scrollView = UIScrollView()
+        private var ids: [ID] = []
+        private var currentIndex = 0
+        private var makePage: ((Int) -> Page)?
+        private var onIndexChange: ((Int) -> Void)?
+        private var hosts: [ID: PageHost] = [:]
+        private var lastSize: CGSize = .zero
+        private var isUpdatingLayout = false
+
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            view.backgroundColor = .clear
+            scrollView.backgroundColor = .clear
+            scrollView.isPagingEnabled = true
+            scrollView.contentInsetAdjustmentBehavior = .never
+            scrollView.showsHorizontalScrollIndicator = false
+            scrollView.showsVerticalScrollIndicator = false
+            scrollView.alwaysBounceHorizontal = false
+            scrollView.bounces = true
+            scrollView.delegate = self
+            view.addSubview(scrollView)
+        }
+
+        override func viewDidLayoutSubviews() {
+            super.viewDidLayoutSubviews()
+            let sizeChanged = view.bounds.size != lastSize
+            lastSize = view.bounds.size
+            isUpdatingLayout = true
+            defer { isUpdatingLayout = false }
+            layoutScrollView(snapToCurrent: sizeChanged, offsetShiftPages: 0)
+        }
+
+        func update(
+            ids: [ID],
+            index: Int,
+            makePage: @escaping (Int) -> Page,
+            onIndexChange: @escaping (Int) -> Void,
+            animated: Bool
+        ) {
+            self.makePage = makePage
+            self.onIndexChange = onIndexChange
+
+            let oldIDs = self.ids
+            let prevActiveID: ID? = oldIDs.indices.contains(currentIndex) ? oldIDs[currentIndex] : nil
+            self.ids = ids
+
+            let clampedCount = ids.count
+            let clampedTarget = clampedCount > 0 ? max(0, min(index, clampedCount - 1)) : 0
+
+            if clampedCount == 0 {
+                currentIndex = 0
+                syncWindow(around: 0)
+                isUpdatingLayout = true
+                defer { isUpdatingLayout = false }
+                layoutScrollView(snapToCurrent: true, offsetShiftPages: 0)
+                return
+            }
+
+            for (idx, pageID) in ids.enumerated() where hosts[pageID] != nil {
+                hosts[pageID]?.rootView = makePage(idx)
+            }
+
+            let targetID = ids[clampedTarget]
+            if let prevActiveID, prevActiveID == targetID {
+                let shift = clampedTarget - currentIndex
+                currentIndex = clampedTarget
+                syncWindow(around: currentIndex)
+                isUpdatingLayout = true
+                defer { isUpdatingLayout = false }
+                layoutScrollView(snapToCurrent: oldIDs.isEmpty, offsetShiftPages: shift)
+            } else if clampedTarget != currentIndex || oldIDs.isEmpty {
+                let previous = currentIndex
+                currentIndex = clampedTarget
+                if animated && !oldIDs.isEmpty && scrollView.bounds.width > 0 {
+                    let keepPrevious = previous >= 0 && previous < clampedCount ? previous : nil
+                    syncWindow(around: currentIndex, alsoInclude: keepPrevious)
+                    isUpdatingLayout = true
+                    layoutScrollView(snapToCurrent: false, offsetShiftPages: 0)
+                    isUpdatingLayout = false
+                    let targetOffset = CGPoint(x: CGFloat(currentIndex) * scrollView.bounds.width, y: 0)
+                    if abs(scrollView.contentOffset.x - targetOffset.x) > 0.5 || scrollView.contentOffset.y != 0 {
+                        scrollView.setContentOffset(targetOffset, animated: true)
+                    } else {
+                        syncWindow(around: currentIndex)
+                    }
+                } else {
+                    syncWindow(around: currentIndex)
+                    isUpdatingLayout = true
+                    defer { isUpdatingLayout = false }
+                    layoutScrollView(snapToCurrent: true, offsetShiftPages: 0)
+                }
+            } else {
+                syncWindow(around: currentIndex)
+                isUpdatingLayout = true
+                defer { isUpdatingLayout = false }
+                layoutScrollView(snapToCurrent: oldIDs.count != ids.count, offsetShiftPages: 0)
+            }
+        }
+
+        func teardown() {
+            scrollView.delegate = nil
+            makePage = nil
+            onIndexChange = nil
+            for key in Array(hosts.keys) {
+                removeHost(for: key)
+            }
+        }
+
+        private func syncWindow(around center: Int, alsoInclude extra: Int? = nil) {
+            guard !ids.isEmpty, let makePage else {
+                for key in Array(hosts.keys) {
+                    removeHost(for: key)
+                }
+                return
+            }
+
+            let lo = max(0, center - 1)
+            let hi = min(ids.count - 1, center + 1)
+            var keepIndices = Set(lo...hi)
+            if let extra, extra >= 0 && extra < ids.count {
+                keepIndices.insert(extra)
+            }
+            let keepIDs = Set(keepIndices.map { ids[$0] })
+
+            for key in Array(hosts.keys) where !keepIDs.contains(key) {
+                removeHost(for: key)
+            }
+
+            for idx in keepIndices.sorted() {
+                let pageID = ids[idx]
+                if hosts[pageID] == nil {
+                    let host = PageHost(itemID: pageID, rootView: makePage(idx))
+                    hosts[pageID] = host
+                    addChild(host)
+                    host.view.backgroundColor = .clear
+                    scrollView.addSubview(host.view)
+                    host.didMove(toParent: self)
+                }
+            }
+        }
+
+        private func removeHost(for pageID: ID) {
+            guard let host = hosts.removeValue(forKey: pageID) else { return }
+            host.willMove(toParent: nil)
+            host.view.removeFromSuperview()
+            host.removeFromParent()
+        }
+
+        private func layoutScrollView(snapToCurrent: Bool, offsetShiftPages: Int) {
+            guard scrollView.superview === view else { return }
+            let size = view.bounds.size
+            if scrollView.frame != view.bounds {
+                scrollView.frame = view.bounds
+            }
+            guard size.width > 0, size.height > 0 else { return }
+            let targetContentSize = CGSize(width: size.width * CGFloat(max(ids.count, 1)), height: size.height)
+            if scrollView.contentSize != targetContentSize {
+                scrollView.contentSize = targetContentSize
+            }
+            for (idx, pageID) in ids.enumerated() {
+                guard let host = hosts[pageID] else { continue }
+                let frame = CGRect(x: CGFloat(idx) * size.width, y: 0, width: size.width, height: size.height)
+                if host.view.frame != frame {
+                    host.view.frame = frame
+                }
+            }
+            if snapToCurrent {
+                let targetOffset = CGPoint(x: CGFloat(currentIndex) * size.width, y: 0)
+                if abs(scrollView.contentOffset.x - targetOffset.x) > 0.5 || scrollView.contentOffset.y != 0 {
+                    scrollView.setContentOffset(targetOffset, animated: false)
+                }
+            } else if offsetShiftPages != 0 {
+                let shiftedX = scrollView.contentOffset.x + CGFloat(offsetShiftPages) * size.width
+                let maxX = max(0, scrollView.contentSize.width - size.width)
+                let clampedX = max(0, min(shiftedX, maxX))
+                scrollView.setContentOffset(CGPoint(x: clampedX, y: scrollView.contentOffset.y), animated: false)
+            }
+        }
+
+        private func settlePage() {
+            guard !isUpdatingLayout, !ids.isEmpty else { return }
+            let width = scrollView.bounds.width
+            guard width > 0 else { return }
+            let raw = Int(round(scrollView.contentOffset.x / width))
+            let settled = max(0, min(raw, ids.count - 1))
+            let changed = settled != currentIndex
+            currentIndex = settled
+            syncWindow(around: settled)
+            isUpdatingLayout = true
+            layoutScrollView(snapToCurrent: false, offsetShiftPages: 0)
+            isUpdatingLayout = false
+            if changed {
+                onIndexChange?(settled)
+            }
+        }
+
+        func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+            settlePage()
+        }
+
+        func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+            if !decelerate {
+                settlePage()
+            }
+        }
+
+        func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+            settlePage()
         }
     }
 }
