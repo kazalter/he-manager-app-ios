@@ -169,22 +169,7 @@ struct TagsManagementView: View {
 
     private var controls: some View {
         Section {
-            HStack(spacing: 10) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
-                TextField("搜索标签", text: $search)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .accessibilityIdentifier("tags-search")
-                if !search.isEmpty {
-                    Button {
-                        search = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                    }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel("清除搜索")
-                }
-            }
+            HESearchField(prompt: "搜索标签", text: $search, identifier: "tags-search")
             Picker("命名空间", selection: $namespace) {
                 Text("全部").tag("")
                 if !namespace.isEmpty && !namespaces.contains(namespace) {
@@ -402,12 +387,7 @@ private struct ManagedTagLabel: View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 5) {
                 Text(tag.name).font(.body.weight(.medium))
-                Text(tag.displayNamespace)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(Color(.tertiarySystemFill), in: Capsule())
+                HETag(text: tag.displayNamespace)
             }
             Spacer(minLength: 5)
             Text("\((tag.count ?? 0).formatted()) 部作品")

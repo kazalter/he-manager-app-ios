@@ -197,7 +197,7 @@ private struct AssistantWorkspace: View {
                     TextField("问问媒体库管家", text: $state.draft, axis: .vertical)
                         .lineLimit(1...5)
                         .padding(10)
-                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                        .heSurface(radius: HETheme.Radius.field)
                         .accessibilityIdentifier("assistant-prompt-field")
                     Button {
                         Task { await state.send() }
@@ -831,7 +831,7 @@ private struct AssistantMessageRow: View {
             }
         }
         .padding(.vertical, 5)
-        .listRowBackground(user ? Color.heAccent.opacity(0.08) : Color(.secondarySystemGroupedBackground))
+        .listRowBackground(user ? Color.heAccent.opacity(0.08) : HETheme.card)
     }
 }
 
@@ -879,7 +879,7 @@ private struct AssistantToolResults: View {
         return HStack(spacing: 10) {
             Cover(name: card?.coverPath, kind: kind)
                 .frame(width: 44, height: 50)
-                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .clipShape(RoundedRectangle(cornerRadius: HETheme.Radius.badge, style: .continuous))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(card?.title ?? item.title).font(.subheadline.weight(.medium))
@@ -891,7 +891,7 @@ private struct AssistantToolResults: View {
             Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary).accessibilityHidden(true)
         }
         .padding(8)
-        .background(Color(.systemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+        .heSurface(radius: HETheme.Radius.control, fill: HETheme.page)
         .contentShape(Rectangle())
     }
 

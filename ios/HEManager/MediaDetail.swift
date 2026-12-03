@@ -323,7 +323,7 @@ struct MediaDetail: View {
         Group {
             if let record {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 20) {
+                    VStack(alignment: .leading, spacing: HETheme.Space.section) {
                         heading(record)
                         primaryActions(record.media)
                         if let message { Text(message).font(.callout).foregroundStyle(.red) }
@@ -370,7 +370,7 @@ struct MediaDetail: View {
             } else if let message { RetryView(message: message) { retry += 1 } }
             else { ProgressView() }
         }
-        .background(Color(.systemGroupedBackground))
+        .background(HETheme.page)
         .navigationTitle("作品详情").navigationBarTitleDisplayMode(.inline)
         .task(id: retry) { await load() }
     }
@@ -399,7 +399,7 @@ struct MediaDetail: View {
                     }.buttonStyle(.plain)
                 }
             }.foregroundStyle(.white).padding(18)
-        }.frame(minHeight: 242).clipShape(RoundedRectangle(cornerRadius: 15))
+        }.frame(minHeight: 242).clipShape(RoundedRectangle(cornerRadius: HETheme.Radius.hero, style: .continuous))
     }
 
     private func primaryActions(_ item: Media) -> some View {
@@ -412,7 +412,7 @@ struct MediaDetail: View {
             }.buttonStyle(.borderedProminent).disabled(item.kind == nil || saving).accessibilityIdentifier("openMedia")
                 .transaction { $0.animation = nil }
             Button { Task { await update(["favorite": !item.favorite]) } } label: {
-                Image(systemName: item.favorite ? "heart.fill" : "heart").frame(width: 32, height: 30)
+                Image(systemName: item.favorite ? "heart.fill" : "heart").frame(width: 30, height: 30)
             }.buttonStyle(.bordered).disabled(saving).accessibilityIdentifier("favorite")
                 .accessibilityLabel(item.favorite ? "取消收藏" : "加入收藏")
         }
@@ -478,29 +478,27 @@ struct MediaDetail: View {
             }
             if let site = item.sourceSite, !site.isEmpty {
                 LabeledContent("来源") {
-                    Text(site.uppercased()).font(.caption.weight(.semibold))
-                        .padding(.horizontal, 8).padding(.vertical, 4)
-                        .background(Color.heAccent.opacity(0.14), in: Capsule())
+                    HETag(text: site.uppercased(), tint: .heAccent)
                 }
             }
             if let url = record.sourceLink {
                 Link(destination: url) { Label("查看原链接", systemImage: "arrow.up.right.square") }
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-        }.font(.subheadline).padding(16).background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 15))
+        }.font(.subheadline).heCard()
     }
 
     private func tagSection(_ tags: [NamespacedTag]) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("标签").font(.headline)
+        VStack(alignment: .leading, spacing: HETheme.Space.row) {
+            HESectionHeader(title: "标签", subtitle: "\(tags.count)")
             TagFlow {
                 ForEach(tags) { tag in
                     Text(tag.label).font(.caption.weight(.medium))
                         .padding(.horizontal, 10).padding(.vertical, 6)
-                        .background(Color(.tertiarySystemFill), in: Capsule())
+                        .background(HETheme.fill, in: Capsule())
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
-        }.padding(16).background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 15))
+        }.heCard()
     }
 
     @ViewBuilder
@@ -508,11 +506,7 @@ struct MediaDetail: View {
         let total = mangaPageCount ?? item.pageCount ?? 0
         if total > 0 {
             VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Text("页面预览").font(.headline)
-                    Spacer()
-                    Text("\(total) 页").font(.caption).foregroundStyle(.secondary).monospacedDigit()
-                }
+                HESectionHeader(title: "页面预览", subtitle: "\(total) 页")
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 94), spacing: 10)], spacing: 10) {
                     ForEach(0..<total, id: \.self) { pageIndex in
                         Button {
@@ -530,8 +524,7 @@ struct MediaDetail: View {
                     }
                 }
             }
-            .padding(16)
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 15))
+            .heCard()
         }
     }
 
@@ -826,7 +819,7 @@ private struct MangaPageThumbCell: View {
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
-            Color(.tertiarySystemFill)
+            HETheme.fill
             if let image {
                 GeometryReader { bounds in
                     Image(uiImage: image)
@@ -850,12 +843,12 @@ private struct MangaPageThumbCell: View {
                 .padding(5)
         }
         .aspectRatio(0.72, contentMode: .fit)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .clipShape(RoundedRectangle(cornerRadius: HETheme.Radius.thumbnail, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 8)
+            RoundedRectangle(cornerRadius: HETheme.Radius.thumbnail, style: .continuous)
                 .strokeBorder(isCurrent ? Color.heAccent : Color.clear, lineWidth: 2)
         )
-        .contentShape(RoundedRectangle(cornerRadius: 8))
+        .contentShape(RoundedRectangle(cornerRadius: HETheme.Radius.thumbnail, style: .continuous))
         .task(id: "\(mediaID)/\(pageIndex)") {
             guard let shelf, image == nil else { return }
             let key = cacheKey

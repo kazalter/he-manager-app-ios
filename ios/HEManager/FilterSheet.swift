@@ -82,12 +82,7 @@ struct FilterSheet: View {
         HStack(spacing: 8) {
             Text(name)
             if let badge = namespaceBadge(namespace) {
-                Text(badge)
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Color(.tertiarySystemFill), in: Capsule())
+                HETag(text: badge)
             }
             Spacer()
             Button {

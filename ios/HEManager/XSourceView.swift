@@ -552,29 +552,10 @@ struct XSourceView: View {
             }
             .pickerStyle(.menu)
 
-            HStack(spacing: 9) {
-                Image(systemName: "magnifyingglass")
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-                TextField("搜索作者、正文或推文 ID", text: $search)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .submitLabel(.search)
-                    .focused($searching)
-                    .onSubmit { searching = false }
-                    .accessibilityIdentifier("x-search")
-                if !search.isEmpty {
-                    Button {
-                        search = ""
-                        searching = false
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel("清除搜索")
-                }
-            }
+            HESearchField(prompt: "搜索作者、正文或推文 ID",
+                          text: $search,
+                          identifier: "x-search",
+                          focus: $searching)
 
             if postsDisplayMode.isList {
                 ForEach(filteredPosts) { post in
@@ -1160,7 +1141,7 @@ private struct XStatsGrid: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
-        .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+        .heSurface(radius: HETheme.Radius.control, fill: HETheme.inset)
         .accessibilityElement(children: .combine)
     }
 }
@@ -1261,8 +1242,8 @@ private struct XPostGridCard: View {
         }
         .padding(10)
         .frame(maxWidth: .infinity, minHeight: 112, alignment: .topLeading)
-        .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
-        .contentShape(RoundedRectangle(cornerRadius: 10))
+        .heSurface(radius: HETheme.Radius.control, fill: HETheme.inset)
+        .contentShape(RoundedRectangle(cornerRadius: HETheme.Radius.control, style: .continuous))
     }
 }
 

@@ -335,7 +335,7 @@ struct BrowseView: View {
         NavigationStack(path: $path) {
             ScrollViewReader { scrollProxy in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 15) {
+                    VStack(alignment: .leading, spacing: HETheme.Space.stack) {
                         Color.clear.frame(height: 0).id("browse-top")
                         if let spotlight {
                             if history.count > 1 {
@@ -356,11 +356,11 @@ struct BrowseView: View {
                                 }.buttonStyle(.plain).padding(.horizontal).accessibilityIdentifier("spotlight")
                             }
                         }
-                        HStack(spacing: 6) {
+                        HStack(spacing: HETheme.Space.tight) {
                             chip(nil)
                             ForEach(MediaKind.allCases, id: \.self) { chip($0) }
                         }.padding(.horizontal)
-                        HStack {
+                        HStack(spacing: 4) {
                             Text(total.map { "\($0) 部作品" } ?? "作品").font(.headline)
                             Spacer()
                             Menu {
@@ -379,19 +379,29 @@ struct BrowseView: View {
                                         }
                                     }
                                 }
-                            } label: { Label(filter.sort.label, systemImage: "arrow.up.arrow.down").font(.subheadline) }
+                            } label: {
+                                Label(filter.sort.label, systemImage: "arrow.up.arrow.down")
+                                    .font(.subheadline.weight(.medium))
+                                    .padding(.horizontal, 12)
+                                    .frame(height: 36)
+                                    .background(HETheme.card, in: Capsule())
+                            }
+                            .accessibilityLabel("排序：" + filter.sort.label)
                             Menu {
                                 Button("紧凑列表") { list = true }
                                 ForEach(1...4, id: \.self) { n in Button("\(n) 列海报") { columns = n; list = false } }
                             } label: {
                                 Image(systemName: list ? "list.bullet" : "square.grid.2x2")
-                                    .frame(width: 36, height: 42)
-                                    .contentShape(Rectangle())
+                                    .font(.subheadline.weight(.medium))
+                                    .frame(width: 36, height: 36)
+                                    .background(HETheme.card, in: Circle())
                             }.accessibilityLabel("显示方式")
                             Button { filterSheet = true } label: {
                                 Image(systemName: advancedCount > 0 ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
-                                    .font(.title3).frame(width: 36, height: 42)
-                                    .contentShape(Rectangle())
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(advancedCount > 0 ? Color.heAccent : .primary)
+                                    .frame(width: 36, height: 36)
+                                    .background(HETheme.card, in: Circle())
                             }.accessibilityLabel("作品筛选")
                         }.padding(.horizontal).zIndex(2)
                         if advancedCount > 0 {
@@ -399,7 +409,7 @@ struct BrowseView: View {
                                 .font(.subheadline).padding(.horizontal)
                         }
                         let count = list ? 1 : min(6, max(1, columns) + (sizeClass == .regular ? 2 : 0))
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: count), spacing: list ? 4 : 16) {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: HETheme.Space.gutter, alignment: .top), count: count), spacing: list ? 4 : HETheme.Space.margin) {
                             ForEach(items) { item in
                                 NavigationLink(value: item.id) { GalleryTile(item: item, list: list, wide: filter.kind == .video) }
                                     .buttonStyle(.plain).accessibilityIdentifier("media-\(item.id)")
@@ -431,7 +441,7 @@ struct BrowseView: View {
                             }
                         }
                     }.padding(.vertical, 8)
-                }.background(Color(.systemGroupedBackground))
+                }.background(HETheme.page)
             }
             .navigationTitle(heading).navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -446,17 +456,8 @@ struct BrowseView: View {
             }
             .toolbar(favorites ? .visible : .hidden, for: .navigationBar)
             .safeAreaInset(edge: .top, spacing: 0) {
-                HStack(spacing: 9) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField("搜索标题、作者或标签", text: filterBinding.search)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled().submitLabel(.search)
-                        .accessibilityIdentifier("library-search")
-                    if !filter.search.isEmpty {
-                        Button { filter.search = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }.accessibilityLabel("清除搜索")
-                    }
-                }.padding(.horizontal, 12).frame(height: 42)
-                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
-                    .padding(.horizontal).padding(.vertical, 5).background(Color(.systemGroupedBackground))
+                HESearchField(prompt: "搜索标题、作者或标签", text: filterBinding.search, identifier: "library-search")
+                    .padding(.horizontal).padding(.vertical, 6).background(HETheme.page)
             }.scrollDismissesKeyboard(.interactively)
             .sheet(isPresented: $filterSheet) { FilterSheet(selection: filter) { filter = $0 } }
             .refreshable {
@@ -513,14 +514,9 @@ struct BrowseView: View {
     }
 
     private func chip(_ kind: MediaKind?) -> some View {
-        Button {
+        HEChip(title: kind?.label ?? "全部", isActive: filter.kind == kind, expands: true) {
             filter.kind = kind
-        } label: {
-            Text(kind?.label ?? "全部").font(.subheadline.weight(.medium))
-                .foregroundStyle(filter.kind == kind ? Color.white : .primary)
-                .frame(maxWidth: .infinity).padding(.vertical, 9)
-                .background(filter.kind == kind ? Color(red: 0.33, green: 0.26, blue: 0.70) : Color(.secondarySystemBackground), in: Capsule())
-        }.accessibilityAddTraits(filter.kind == kind ? .isSelected : [])
+        }
     }
 
     @MainActor private func load(page targetPage: Int, debounce: Bool = false, preserveContent: Bool = true) async {
@@ -575,13 +571,11 @@ struct BrowseView: View {
     }
 }
 
+/// Error state with a retry button. Every list screen shows this instead of its own layout.
 struct RetryView: View {
     let message: String
     let action: () -> Void
     var body: some View {
-        VStack(spacing: 12) {
-            Text(message).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            Button("重试", action: action).buttonStyle(.bordered)
-        }.padding().frame(maxWidth: .infinity)
+        HEErrorState(message: message, retry: action)
     }
 }

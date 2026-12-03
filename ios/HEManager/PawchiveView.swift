@@ -255,7 +255,7 @@ struct PawchiveView: View {
             case .loading:
                 ProgressView("检查 Pawchive 服务")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color(.systemGroupedBackground))
+                    .background(HETheme.page)
             case .disabled(let message):
                 ContentUnavailableView {
                     Label("Pawchive 服务未启用", systemImage: "pawprint")
@@ -267,11 +267,11 @@ struct PawchiveView: View {
                         .buttonStyle(.borderedProminent)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color(.systemGroupedBackground))
+                .background(HETheme.page)
             case .failed(let message):
                 RetryView(message: message) { reloadTick += 1 }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color(.systemGroupedBackground))
+                    .background(HETheme.page)
             case .enabled:
                 enabledContent
             }
@@ -333,7 +333,7 @@ struct PawchiveView: View {
                         .accessibilityLabel("关闭提示")
                     }
                     .padding(12)
-                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                    .heSurface(radius: HETheme.Radius.field)
                 }
 
                 switch selectedTab {
@@ -347,7 +347,7 @@ struct PawchiveView: View {
             }
             .padding()
         }
-        .background(Color(.systemGroupedBackground))
+        .background(HETheme.page)
         .scrollDismissesKeyboard(.interactively)
         .refreshable {
             await refreshCurrentTab()
@@ -357,28 +357,15 @@ struct PawchiveView: View {
     private var tabSelector: some View {
         HStack(spacing: 6) {
             ForEach(PawchiveTab.allCases) { tab in
-                let active = selectedTab == tab
-                Button {
+                HEChip(title: tabLabel(tab),
+                       isActive: selectedTab == tab,
+                       expands: true,
+                       identifier: tab.accessibilityID) {
                     selectedTab = tab
                     if tab == .search && !directoryLoadedOnce && !directoryLoading {
                         Task { await loadDirectory(reset: true) }
                     }
-                } label: {
-                    Text(tabLabel(tab))
-                        .font(.subheadline.weight(.medium))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                        .foregroundStyle(active ? Color.white : .primary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                        .background(
-                            active ? Color.heAccent : Color(.secondarySystemGroupedBackground),
-                            in: Capsule()
-                        )
                 }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(active ? .isSelected : [])
-                .accessibilityIdentifier(tab.accessibilityID)
             }
         }
     }
@@ -397,29 +384,16 @@ struct PawchiveView: View {
         VStack(alignment: .leading, spacing: 8) {
             VStack(spacing: 10) {
                 HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
-                    TextField("作者名、ID 或粘贴主页链接", text: $searchDraft)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .submitLabel(.search)
-                        .focused($searchFocused)
-                        .onSubmit { submitCreatorSearch() }
-                        .accessibilityIdentifier("pawchive-search")
-                    if !searchDraft.isEmpty {
-                        Button {
-                            searchDraft = ""
-                            committedQuery = ""
-                            if selectedSort == .relevance { selectedSort = .popular }
-                            Task { await loadDirectory(reset: true) }
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.borderless)
-                        .accessibilityLabel("清除搜索")
-                    }
+                    HESearchField(prompt: "作者名、ID 或粘贴主页链接",
+                                  text: $searchDraft,
+                                  identifier: "pawchive-search",
+                                  focus: $searchFocused,
+                                  onSubmit: submitCreatorSearch,
+                                  onClear: {
+                                      committedQuery = ""
+                                      if selectedSort == .relevance { selectedSort = .popular }
+                                      Task { await loadDirectory(reset: true) }
+                                  })
                     Button("搜索") { submitCreatorSearch() }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.small)
@@ -454,7 +428,7 @@ struct PawchiveView: View {
                 .labelsHidden()
             }
             .padding(12)
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+            .heSurface(radius: HETheme.Radius.field)
 
             Text("可直接输入作者名、ID，或粘贴 pawchive.pw 作者链接 / service/id 直达作品页。")
                 .font(.caption)
@@ -468,7 +442,7 @@ struct PawchiveView: View {
                 .foregroundStyle(.orange)
                 .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                .heSurface(radius: HETheme.Radius.field)
         }
         if !directoryPopularityAvailable && !directoryItems.isEmpty {
             Text("来源暂未提供收藏人数，当前按最近更新排序。")
@@ -478,9 +452,7 @@ struct PawchiveView: View {
         }
 
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text(directorySectionTitle).font(.headline)
-                Spacer()
+            HESectionHeader(title: directorySectionTitle) {
                 DisplayModeMenu(mode: $creatorsDisplayMode, accessibilityID: "pawchive-creators-display-mode")
             }
 
@@ -488,7 +460,7 @@ struct PawchiveView: View {
                 RetryView(message: directoryError) { Task { await loadDirectory(reset: true) } }
                     .padding()
                     .frame(maxWidth: .infinity)
-                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                    .heSurface(radius: HETheme.Radius.field)
             } else if directoryLoading && directoryItems.isEmpty {
                 HStack(spacing: 10) {
                     ProgressView()
@@ -498,7 +470,7 @@ struct PawchiveView: View {
                 }
                 .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                .heSurface(radius: HETheme.Radius.field)
             } else if directoryItems.isEmpty {
                 ContentUnavailableView(
                     "没有找到匹配作者",
@@ -551,13 +523,11 @@ struct PawchiveView: View {
                 .labelsHidden()
             }
             .padding(12)
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+            .heSurface(radius: HETheme.Radius.field)
         }
 
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("HE Manager 本地收藏").font(.headline)
-                Spacer()
+            HESectionHeader(title: "HE Manager 本地收藏") {
                 DisplayModeMenu(mode: $creatorsDisplayMode, accessibilityID: "pawchive-creators-display-mode")
             }
 
@@ -565,7 +535,7 @@ struct PawchiveView: View {
                 RetryView(message: error) { Task { await store.refreshLocalFavorites(api: shelf.api) } }
                     .padding()
                     .frame(maxWidth: .infinity)
-                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                    .heSurface(radius: HETheme.Radius.field)
             } else if store.localFavoritesLoading && store.localFavorites.isEmpty {
                 HStack(spacing: 10) {
                     ProgressView()
@@ -575,7 +545,7 @@ struct PawchiveView: View {
                 }
                 .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                .heSurface(radius: HETheme.Radius.field)
             } else if filteredLocalFavorites.isEmpty {
                 ContentUnavailableView {
                     Label("暂无本地收藏作者", systemImage: "heart")
@@ -601,9 +571,7 @@ struct PawchiveView: View {
     @ViewBuilder
     private var accountFavoritesSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Pawchive 账号收藏").font(.headline)
-                Spacer()
+            HESectionHeader(title: "Pawchive 账号收藏") {
                 if store.accountConnected {
                     DisplayModeMenu(mode: $creatorsDisplayMode, accessibilityID: "pawchive-creators-display-mode")
                     Button {
@@ -627,7 +595,7 @@ struct PawchiveView: View {
                 }
                 .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                .heSurface(radius: HETheme.Radius.field)
             } else if !store.accountConnected {
                 ContentUnavailableView {
                     Label("账号未连接", systemImage: "person.crop.circle.badge.xmark")
@@ -644,7 +612,7 @@ struct PawchiveView: View {
                 RetryView(message: error) { Task { await store.refreshAccountFavorites(api: shelf.api) } }
                     .padding()
                     .frame(maxWidth: .infinity)
-                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                    .heSurface(radius: HETheme.Radius.field)
             } else if store.accountFavoritesLoading && store.accountFavorites.isEmpty {
                 HStack(spacing: 10) {
                     ProgressView()
@@ -654,7 +622,7 @@ struct PawchiveView: View {
                 }
                 .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                .heSurface(radius: HETheme.Radius.field)
             } else if filteredAccountFavorites.isEmpty {
                 ContentUnavailableView {
                     Label("账号暂无收藏作者", systemImage: "star")
@@ -673,7 +641,7 @@ struct PawchiveView: View {
                         .foregroundStyle(.orange)
                         .padding(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+                        .heSurface(radius: HETheme.Radius.control)
                 }
                 creatorCollection(filteredAccountFavorites, favoriteMode: .account)
             }
@@ -700,7 +668,7 @@ struct PawchiveView: View {
                     }
                 }
             }
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+            .heSurface(radius: HETheme.Radius.field)
         } else {
             let colCount = creatorsDisplayMode.gridColumns(for: sizeClass)
             let gridColumns = Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: colCount)
@@ -897,12 +865,7 @@ private struct PawchiveCreatorRow: View {
                     .font(.headline)
                     .lineLimit(1)
                 HStack(spacing: 6) {
-                    Text(creator.serviceTitle)
-                        .font(.caption2.weight(.semibold))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.heAccent.opacity(0.14), in: Capsule())
-                        .foregroundStyle(Color.heAccent)
+                    HETag(text: creator.serviceTitle, tint: .heAccent)
                     Text(creator.creatorId)
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -946,10 +909,10 @@ private struct PawchiveCreatorGridCard: View {
                     .clipped()
                 LinearGradient(colors: [.clear, .black.opacity(0.5)], startPoint: .top, endPoint: .bottom)
                 PawchiveCreatorAvatar(service: creator.service, creatorId: creator.creatorId, size: 38)
-                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(.white.opacity(0.8), lineWidth: 1.5))
+                    .overlay(RoundedRectangle(cornerRadius: HETheme.Radius.control, style: .continuous).stroke(.white.opacity(0.8), lineWidth: 1.5))
                     .padding(6)
             }
-            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .clipShape(RoundedRectangle(cornerRadius: HETheme.Radius.control, style: .continuous))
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(creator.displayName)
@@ -957,12 +920,7 @@ private struct PawchiveCreatorGridCard: View {
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                 HStack(spacing: 5) {
-                    Text(creator.serviceTitle)
-                        .font(.caption2.weight(.semibold))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.heAccent.opacity(0.14), in: Capsule())
-                        .foregroundStyle(Color.heAccent)
+                    HETag(text: creator.serviceTitle, tint: .heAccent)
                     if let count = creator.favoriteCount {
                         Text("\(count) 收藏")
                             .font(.caption2)
@@ -985,8 +943,8 @@ private struct PawchiveCreatorGridCard: View {
             .padding(.bottom, 8)
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
-        .contentShape(RoundedRectangle(cornerRadius: 12))
+        .heSurface(radius: HETheme.Radius.field)
+        .contentShape(RoundedRectangle(cornerRadius: HETheme.Radius.field, style: .continuous))
     }
 }
 
@@ -1063,32 +1021,20 @@ struct PawchiveCreatorView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 creatorHeader
-                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
-                    .clipShape(RoundedRectangle(cornerRadius: 14))
+                    .heSurface(radius: HETheme.Radius.card)
+                    .clipShape(RoundedRectangle(cornerRadius: HETheme.Radius.card, style: .continuous))
 
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 8) {
-                        Image(systemName: "magnifyingglass")
-                            .foregroundStyle(.secondary)
-                            .accessibilityHidden(true)
-                        TextField("搜索作者帖子（至少 3 字符）", text: $searchDraft)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .submitLabel(.search)
-                            .focused($fieldFocused)
-                            .onSubmit { applyPostSearch() }
-                        if !searchDraft.isEmpty {
-                            Button {
-                                searchDraft = ""
-                                appliedQuery = ""
-                                validationMessage = nil
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .foregroundStyle(.secondary)
-                            }
-                            .buttonStyle(.borderless)
-                            .accessibilityLabel("清除帖子搜索")
-                        }
+                        HESearchField(prompt: "搜索作者帖子（至少 3 字符）",
+                                      text: $searchDraft,
+                                      clearLabel: "清除帖子搜索",
+                                      focus: $fieldFocused,
+                                      onSubmit: applyPostSearch,
+                                      onClear: {
+                                          appliedQuery = ""
+                                          validationMessage = nil
+                                      })
                         Button("搜索") { applyPostSearch() }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
@@ -1137,7 +1083,7 @@ struct PawchiveCreatorView: View {
                     }
                 }
                 .padding(12)
-                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                .heSurface(radius: HETheme.Radius.field)
 
                 if !warnings.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
@@ -1149,14 +1095,12 @@ struct PawchiveCreatorView: View {
                     }
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                    .heSurface(radius: HETheme.Radius.field)
                 }
 
                 VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Text(posts.isEmpty ? "作者作品" : "作者作品（已载入 \(posts.count) 篇）")
-                            .font(.headline)
-                        Spacer()
+                    HESectionHeader(title: "作者作品",
+                                    subtitle: posts.isEmpty ? nil : "已载入 \(posts.count) 篇") {
                         DisplayModeMenu(mode: $postsDisplayMode, accessibilityID: "pawchive-posts-display-mode")
                     }
 
@@ -1164,7 +1108,7 @@ struct PawchiveCreatorView: View {
                         RetryView(message: loadError) { Task { await loadPosts(reset: true) } }
                             .padding()
                             .frame(maxWidth: .infinity)
-                            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                            .heSurface(radius: HETheme.Radius.field)
                     } else if loading && posts.isEmpty {
                         HStack(spacing: 10) {
                             ProgressView()
@@ -1174,7 +1118,7 @@ struct PawchiveCreatorView: View {
                         }
                         .padding(14)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                        .heSurface(radius: HETheme.Radius.field)
                     } else if posts.isEmpty {
                         ContentUnavailableView(
                             "没有符合条件的作品",
@@ -1195,7 +1139,7 @@ struct PawchiveCreatorView: View {
                                     }
                                 }
                             }
-                            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                            .heSurface(radius: HETheme.Radius.field)
                         } else {
                             let colCount = postsDisplayMode.gridColumns(for: sizeClass)
                             let gridColumns = Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: colCount)
@@ -1231,7 +1175,7 @@ struct PawchiveCreatorView: View {
             }
             .padding()
         }
-        .background(Color(.systemGroupedBackground))
+        .background(HETheme.page)
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle(activeCreator.displayName)
         .navigationBarTitleDisplayMode(.inline)
@@ -1390,7 +1334,7 @@ struct PawchiveCreatorView: View {
                 )
                 HStack(alignment: .bottom, spacing: 12) {
                     PawchiveCreatorAvatar(service: creator.service, creatorId: creator.creatorId, size: 54)
-                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(.white.opacity(0.7), lineWidth: 1.5))
+                        .overlay(RoundedRectangle(cornerRadius: HETheme.Radius.field, style: .continuous).stroke(.white.opacity(0.7), lineWidth: 1.5))
                     VStack(alignment: .leading, spacing: 3) {
                         Text(activeCreator.displayName)
                             .font(.headline)
@@ -1514,7 +1458,7 @@ private struct PawchivePostRow: View {
         HStack(spacing: 12) {
             PawchiveMediaThumbnail(ref: post.previewRef, placeholderIcon: "photo")
                 .frame(width: 68, height: 54)
-                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .clipShape(RoundedRectangle(cornerRadius: HETheme.Radius.thumbnail, style: .continuous))
                 .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 5) {
@@ -1566,8 +1510,8 @@ private struct PawchivePostGridCard: View {
                         )
                         .padding(7)
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 10))
-                .contentShape(RoundedRectangle(cornerRadius: 10))
+                .clipShape(RoundedRectangle(cornerRadius: HETheme.Radius.control, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: HETheme.Radius.control, style: .continuous))
             Text(post.displayTitle)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.primary)
@@ -1809,7 +1753,7 @@ struct PawchivePostDetailView: View {
                         }
                     }
                     .frame(width: 64, height: 64)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .clipShape(RoundedRectangle(cornerRadius: HETheme.Radius.thumbnail, style: .continuous))
 
                     VStack(alignment: .leading, spacing: 4) {
                         Text(attachment.filename)
@@ -2179,7 +2123,7 @@ private struct PawchiveCreatorAvatar: View {
             }
         }
         .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .clipShape(RoundedRectangle(cornerRadius: HETheme.Radius.control, style: .continuous))
         .accessibilityHidden(true)
         .task(id: "icon/\(service)/\(creatorId)") {
             let key = "pawchive-icon/\(service)/\(creatorId)" as NSString

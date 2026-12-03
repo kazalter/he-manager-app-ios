@@ -27,9 +27,9 @@ struct DiscoverView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: HETheme.Space.section) {
                     if shelf.api.identity?.account.isAdmin == true {
-                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: HETheme.Space.row) {
                             ForEach(Catalog.allCases, id: \.self) { source in
                                 NavigationLink {
                                     source.destination
@@ -44,16 +44,14 @@ struct DiscoverView: View {
                                             Text(source.rawValue).font(.custom("Geist-Bold", size: 21, relativeTo: .title3))
                                             Text(source.subtitle).font(.caption).opacity(0.86)
                                         }
-                                    }.foregroundStyle(.white).padding(14).frame(maxWidth: .infinity, alignment: .leading)
-                                        .background(source.color.gradient, in: RoundedRectangle(cornerRadius: 14))
+                                    }.foregroundStyle(.white).padding(HETheme.Inset.card).frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(source.color.gradient, in: RoundedRectangle(cornerRadius: HETheme.Radius.card, style: .continuous))
                                 }.buttonStyle(.plain).accessibilityLabel(source.rawValue + "，" + source.subtitle)
                                     .accessibilityIdentifier("external-catalog-" + source.rawValue)
                             }
                         }
                         VStack(alignment: .leading, spacing: 10) {
-                            HStack(spacing: 8) {
-                                Text("已同步收藏").font(.title3.bold())
-                                Spacer()
+                            HESectionHeader(title: "已同步收藏") {
                                 DisplayModeMenu(mode: $syncedDisplayMode, accessibilityID: "discover-synced-display-mode")
                                 Picker("收藏来源", selection: $selected) {
                                     Text("漫画").tag(FavoriteProvider.wnacg)
@@ -69,7 +67,7 @@ struct DiscoverView: View {
                     }
                     RandomShelf()
                 }.padding()
-            }.background(Color(.systemGroupedBackground)).navigationTitle("发现")
+            }.background(HETheme.page).navigationTitle("发现")
             .navigationDestination(item: $opened) { ExternalWorkDestination(provider: selected, work: $0) }
             .toolbar {
                 if shelf.api.identity?.account.isAdmin == true {
@@ -104,7 +102,7 @@ private struct SyncedFavorites: View {
                             HStack {
                                 ExternalWorkRow(work: work)
                                 Image(systemName: "chevron.forward").font(.caption).foregroundStyle(.secondary)
-                            }.padding(9).background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 11))
+                            }.heCard(padding: 9, radius: HETheme.Radius.field)
                         }.buttonStyle(.plain)
                     }
                 }
@@ -221,8 +219,8 @@ struct ExternalWorkGridCard: View {
                         .background(statusColor.opacity(0.88), in: Capsule())
                         .padding(7)
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 10))
-                .contentShape(RoundedRectangle(cornerRadius: 10))
+                .clipShape(RoundedRectangle(cornerRadius: HETheme.Radius.control, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: HETheme.Radius.control, style: .continuous))
             Text(work.title)
                 .font(.subheadline.weight(.semibold))
                 .lineLimit(2)
@@ -247,9 +245,7 @@ private struct RandomShelf: View {
     @State private var message: String?
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("随机漫游").font(.title3.bold())
-                Spacer()
+            HESectionHeader(title: "随机漫游") {
                 Button { seed = Int.random(in: 1...999_999) } label: { Label("换一批", systemImage: "shuffle") }.font(.subheadline)
             }
             if let message { RetryView(message: message) { seed += 1 } }
