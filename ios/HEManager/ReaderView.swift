@@ -7,7 +7,12 @@ private struct Pages: Decodable {
 
 struct ReaderView: View {
     let media: Media
+    var positionText: String? = nil
+    var onClose: (() -> Void)? = nil
+    var onChromeChange: ((Bool) -> Void)? = nil
+    var onZoomChange: ((Bool) -> Void)? = nil
     @EnvironmentObject private var shelf: Shelf
+    @Environment(\.dismiss) private var dismiss
     @AppStorage("readAsStrip") private var strip = false
     @AppStorage("readRightToLeft") private var rightToLeft = false
     @StateObject private var images = PageImages()
@@ -21,86 +26,232 @@ struct ReaderView: View {
     @State private var pageProblem: (page: Int, message: String)?
     @State private var revision = 0
     @State private var retry = 0
-    @State private var chromeVisible = true
+    @State private var chromeVisible = false
 
     private var isBook: Bool { media.kind == .manga }
     private var stripActive: Bool { strip && isBook }
-    private var showChrome: Bool { chromeVisible || stripActive || bookProblem != nil || pageProblem?.page == page }
+    private var showChrome: Bool { chromeVisible || bookProblem != nil || pageProblem?.page == page }
+
+    private var topPillText: String? {
+        if isBook {
+            guard let count else { return nil }
+            return "第 \(page + 1) / \(count) 页"
+        }
+        guard let positionText, !positionText.isEmpty else { return nil }
+        return positionText
+    }
 
     var body: some View {
-        VStack(spacing: 0) {
-            ZStack {
-                Color.black
-                if let bookProblem {
-                    RetryView(message: bookProblem) { revision += 1 }.environment(\.colorScheme, .dark)
-                } else if stripActive, let count {
-                    ComicStrip(mediaID: media.id, api: shelf.api, dimensions: dimensions, initial: page,
-                               jump: jump, jumpRevision: jumpRevision) { current in
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if let bookProblem {
+                RetryView(message: bookProblem) { revision += 1 }
+                    .environment(\.colorScheme, .dark)
+            } else if stripActive, let count {
+                ComicStrip(
+                    mediaID: media.id,
+                    api: shelf.api,
+                    dimensions: dimensions,
+                    initial: page,
+                    jump: jump,
+                    jumpRevision: jumpRevision,
+                    onPage: { current in
                         page = current
                         shelf.savePosition(media.id, current, status: current == count - 1 ? "viewed" : "viewing")
-                    }
-                } else if let pageProblem, pageProblem.page == page {
-                    RetryView(message: pageProblem.message) { retry += 1 }.environment(\.colorScheme, .dark)
-                } else if let image = (displayed?.page == page ? displayed?.image : nil) ?? (isBook ? images.cached(at: page) : nil) {
-                    ZoomCanvas(image: image, canTurn: isBook, rightToLeft: rightToLeft, move: turn) {
-                        chromeVisible.toggle()
-                    }
-                    .id(page)
-                    .accessibilityLabel(isBook ? "第 \(page + 1) 页" : media.title)
-                    .accessibilityIdentifier("readerImage")
-                } else {
-                    ProgressView().tint(.white)
-                }
-            }
-            if showChrome, let count, isBook {
-                pageBar(count: count)
+                    },
+                    onTapChrome: toggleChrome
+                )
+                .ignoresSafeArea()
+            } else if let pageProblem, pageProblem.page == page {
+                RetryView(message: pageProblem.message) { retry += 1 }
+                    .environment(\.colorScheme, .dark)
+            } else if let image = (displayed?.page == page ? displayed?.image : nil) ?? (isBook ? images.cached(at: page) : nil) {
+                ZoomCanvas(
+                    image: image,
+                    canTurn: isBook,
+                    rightToLeft: rightToLeft,
+                    move: turn,
+                    toggleChrome: toggleChrome,
+                    onZoomChange: onZoomChange
+                )
+                .id(page)
+                .ignoresSafeArea()
+                .accessibilityLabel(isBook ? "第 \(page + 1) 页" : media.title)
+                .accessibilityIdentifier("readerImage")
+            } else {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: toggleChrome)
+                    .overlay { ProgressView().tint(.white) }
             }
         }
-        .toolbar(showChrome ? .automatic : .hidden, for: .navigationBar)
-        .toolbar {
-            if isBook {
-                ToolbarItem(placement: .primaryAction) {
-                    Menu {
-                        Button("单页翻阅") { strip = false }
-                        Button("长条滚动") { strip = true }
-                        Toggle("从右往左翻页", isOn: $rightToLeft)
-                    } label: {
-                        Image(systemName: stripActive ? "scroll" : "book.pages").accessibilityLabel("阅读方式")
-                    }
-                }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .top) {
+            if showChrome {
+                topOverlay
+                    .transition(.opacity)
             }
+        }
+        .overlay(alignment: .bottom) {
+            if showChrome, let count, isBook {
+                bottomOverlay(count: count)
+                    .transition(.opacity)
+            }
+        }
+        .environment(\.colorScheme, .dark)
+        .toolbar(.hidden, for: .navigationBar)
+        .onAppear { onChromeChange?(showChrome) }
+        .onChange(of: showChrome) { _, visible in onChromeChange?(visible) }
+        .onChange(of: page) { _, _ in onZoomChange?(false) }
+        .onChange(of: stripActive) { _, active in
+            if active { onZoomChange?(false) }
         }
         .task(id: revision) { await loadBook() }
         .task(id: "\(count ?? -1)/\(page)/\(retry)/\(stripActive)") { await loadPage() }
-        .onDisappear { images.cancelLoads() }
+        .onDisappear {
+            images.cancelLoads()
+            onZoomChange?(false)
+        }
     }
 
-    private func pageBar(count: Int) -> some View {
-        HStack {
+    private var topOverlay: some View {
+        HStack(spacing: 12) {
+            Button {
+                if let onClose { onClose() } else { dismiss() }
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 40, height: 40)
+                    .background(frostedCircle)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("closeViewer")
+            .accessibilityLabel("返回")
+
+            Spacer(minLength: 8)
+
+            if let pillText = topPillText {
+                Text(pillText)
+                    .font(.subheadline.weight(.medium))
+                    .monospacedDigit()
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(frostedCapsule)
+            }
+
+            Spacer(minLength: 8)
+
+            if isBook {
+                Menu {
+                    Button { strip = false } label: {
+                        if !strip { Label("单页翻阅", systemImage: "checkmark") }
+                        else { Text("单页翻阅") }
+                    }
+                    Button { strip = true } label: {
+                        if strip { Label("长条滚动", systemImage: "checkmark") }
+                        else { Text("长条滚动") }
+                    }
+                    Toggle("从右往左翻页", isOn: $rightToLeft)
+                } label: {
+                    Image(systemName: stripActive ? "scroll" : "book.pages")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 40, height: 40)
+                        .background(frostedCircle)
+                        .contentShape(Circle())
+                }
+                .accessibilityLabel("阅读方式")
+            } else {
+                Color.clear
+                    .frame(width: 40, height: 40)
+                    .accessibilityHidden(true)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 18)
+        .background(alignment: .top) {
+            LinearGradient(
+                colors: [.black.opacity(0.65), .black.opacity(0.25), .clear],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea(edges: .top)
+            .allowsHitTesting(false)
+        }
+    }
+
+    private func bottomOverlay(count: Int) -> some View {
+        HStack(spacing: 12) {
             pageButton(step: rightToLeft && !stripActive ? 1 : -1, icon: "chevron.left", count: count)
-            Spacer()
             Menu {
-                ForEach(Array(stride(from: 0, to: count, by: 50)), id: \.self) { start in
-                    Menu("\(start + 1)–\(min(start + 50, count))") {
-                        ForEach(start..<min(start + 50, count), id: \.self) { n in
-                            Button("第 \(n + 1) 页") { go(n) }
+                if count <= 50 {
+                    ForEach(0..<count, id: \.self) { n in
+                        Button("第 \(n + 1) 页") { go(n) }
+                    }
+                } else {
+                    ForEach(Array(stride(from: 0, to: count, by: 50)), id: \.self) { start in
+                        Menu("\(start + 1)–\(min(start + 50, count))") {
+                            ForEach(start..<min(start + 50, count), id: \.self) { n in
+                                Button("第 \(n + 1) 页") { go(n) }
+                            }
                         }
                     }
                 }
             } label: {
-                Text("\(page + 1) / \(count)").monospacedDigit()
-            }.accessibilityLabel("选择页码")
-            Spacer()
+                Text("\(page + 1) / \(count)")
+                    .font(.subheadline.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(.white)
+                    .frame(minWidth: 76, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("选择页码")
             pageButton(step: rightToLeft && !stripActive ? -1 : 1, icon: "chevron.right", count: count)
-        }.padding(.horizontal).frame(minHeight: 50)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 2)
+        .background(frostedCapsule)
+        .padding(.horizontal, 20)
+        .padding(.bottom, 12)
     }
 
     private func pageButton(step: Int, icon: String, count: Int) -> some View {
-        Button { turn(step) } label: {
-            Image(systemName: icon).frame(minWidth: 44, minHeight: 44)
+        let enabled = (0..<count).contains(page + step)
+        return Button { turn(step) } label: {
+            Image(systemName: icon)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(enabled ? .white : .white.opacity(0.32))
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
         }
-        .disabled(!(0..<count).contains(page + step))
+        .buttonStyle(.plain)
+        .disabled(!enabled)
         .accessibilityLabel(step < 0 ? "上一页" : "下一页")
+    }
+
+    private var frostedCircle: some View {
+        Circle()
+            .fill(.ultraThinMaterial)
+            .overlay(Circle().fill(Color.black.opacity(0.32)))
+            .overlay(Circle().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
+    }
+
+    private var frostedCapsule: some View {
+        Capsule()
+            .fill(.ultraThinMaterial)
+            .overlay(Capsule().fill(Color.black.opacity(0.32)))
+            .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
+    }
+
+    private func toggleChrome() {
+        withAnimation(.easeInOut(duration: 0.2)) {
+            chromeVisible.toggle()
+        }
     }
 
     private func loadBook() async {
@@ -241,15 +392,20 @@ private struct ZoomCanvas: UIViewRepresentable {
     let rightToLeft: Bool
     let move: (Int) -> Void
     let toggleChrome: () -> Void
+    let onZoomChange: ((Bool) -> Void)?
 
     func makeCoordinator() -> Coordinator { Coordinator(canvas: self) }
 
     func makeUIView(context: Context) -> PageScroll {
         let scroll = PageScroll()
+        scroll.backgroundColor = .black
         scroll.minimumZoomScale = 1
         scroll.maximumZoomScale = 5
         scroll.bouncesZoom = false
+        scroll.showsHorizontalScrollIndicator = false
+        scroll.showsVerticalScrollIndicator = false
         scroll.contentInsetAdjustmentBehavior = .never
+        scroll.panGestureRecognizer.isEnabled = false
         scroll.delegate = context.coordinator
 
         let picture = context.coordinator.picture
@@ -270,14 +426,18 @@ private struct ZoomCanvas: UIViewRepresentable {
         doubleTap.numberOfTapsRequired = 2
         let singleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tap(_:)))
         singleTap.require(toFail: doubleTap)
+        singleTap.delegate = context.coordinator
         scroll.addGestureRecognizer(doubleTap)
         scroll.addGestureRecognizer(singleTap)
+        context.coordinator.singleTap = singleTap
 
         if canTurn {
             for direction in [UISwipeGestureRecognizer.Direction.left, .right] {
                 let gesture = UISwipeGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.swipe(_:)))
                 gesture.direction = direction
+                gesture.delegate = context.coordinator
                 scroll.addGestureRecognizer(gesture)
+                context.coordinator.swipeGestures.append(gesture)
             }
         }
         return scroll
@@ -290,14 +450,18 @@ private struct ZoomCanvas: UIViewRepresentable {
 
     final class PageScroll: UIScrollView {
         private var fittedSize = CGSize.zero
+        private(set) var isLayingOut = false
 
         override func layoutSubviews() {
+            isLayingOut = true
+            defer { isLayingOut = false }
             let resized = bounds.size != fittedSize
             if resized {
                 fittedSize = bounds.size
                 if zoomScale != minimumZoomScale {
                     setZoomScale(minimumZoomScale, animated: false)
                 }
+                panGestureRecognizer.isEnabled = zoomScale > 1.01
             }
             super.layoutSubviews()
             if resized && contentOffset != .zero {
@@ -306,21 +470,91 @@ private struct ZoomCanvas: UIViewRepresentable {
         }
     }
 
-    final class Coordinator: NSObject, UIScrollViewDelegate {
+    final class Coordinator: NSObject, UIScrollViewDelegate, UIGestureRecognizerDelegate {
         let picture = UIImageView()
         var canvas: ZoomCanvas
+        weak var singleTap: UITapGestureRecognizer?
+        var swipeGestures: [UISwipeGestureRecognizer] = []
+        private var reportedZoomed = false
+        private let leftEdgeBackMargin: CGFloat = 24
 
         init(canvas: ZoomCanvas) { self.canvas = canvas }
 
         func viewForZooming(in scrollView: UIScrollView) -> UIView? { picture }
 
+        func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
+            scrollView.panGestureRecognizer.isEnabled = true
+            syncZoomState(scrollView, scale: scrollView.zoomScale)
+        }
+
+        func scrollViewDidZoom(_ scrollView: UIScrollView) {
+            scrollView.panGestureRecognizer.isEnabled = scrollView.isZooming || scrollView.zoomScale > 1.01
+            syncZoomState(scrollView, scale: scrollView.zoomScale)
+        }
+
+        func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
+            scrollView.panGestureRecognizer.isEnabled = scale > 1.01
+            syncZoomState(scrollView, scale: scale)
+        }
+
+        private func syncZoomState(_ scrollView: UIScrollView, scale: CGFloat) {
+            let zoomed = scale > 1.01
+            guard zoomed != reportedZoomed else { return }
+            reportedZoomed = zoomed
+            let callback = canvas.onZoomChange
+            if (scrollView as? PageScroll)?.isLayingOut == true {
+                DispatchQueue.main.async {
+                    callback?(zoomed)
+                }
+            } else {
+                callback?(zoomed)
+            }
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard let scroll = gestureRecognizer.view as? UIScrollView else { return true }
+            let xInViewport = touch.location(in: scroll).x - scroll.bounds.minX
+            if swipeGestures.contains(where: { $0 === gestureRecognizer }) {
+                guard scroll.zoomScale <= 1.01 else { return false }
+                return xInViewport >= leftEdgeBackMargin
+            }
+            if gestureRecognizer === singleTap, canvas.canTurn, xInViewport < leftEdgeBackMargin {
+                return false
+            }
+            return true
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            otherGestureRecognizer is UIScreenEdgePanGestureRecognizer
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRequireFailureOf otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            if (gestureRecognizer === singleTap || swipeGestures.contains(where: { $0 === gestureRecognizer })),
+               otherGestureRecognizer is UIScreenEdgePanGestureRecognizer {
+                return true
+            }
+            return false
+        }
+
         @objc func tap(_ gesture: UITapGestureRecognizer) {
-            guard let scroll = gesture.view as? UIScrollView, scroll.zoomScale <= 1.01, scroll.bounds.width > 0 else { return }
-            let fraction = (gesture.location(in: scroll).x - scroll.bounds.minX) / scroll.bounds.width
-            if canvas.canTurn, fraction < 0.28 {
-                canvas.move(canvas.rightToLeft ? 1 : -1)
-            } else if canvas.canTurn, fraction > 0.72 {
-                canvas.move(canvas.rightToLeft ? -1 : 1)
+            guard let scroll = gesture.view as? UIScrollView, scroll.bounds.width > 0 else { return }
+            guard scroll.zoomScale <= 1.01 else {
+                canvas.toggleChrome()
+                return
+            }
+            let xInViewport = gesture.location(in: scroll).x - scroll.bounds.minX
+            if canvas.canTurn {
+                guard xInViewport >= leftEdgeBackMargin else { return }
+                let fraction = xInViewport / scroll.bounds.width
+                if fraction < 0.28 {
+                    canvas.move(canvas.rightToLeft ? 1 : -1)
+                } else if fraction > 0.72 {
+                    canvas.move(canvas.rightToLeft ? -1 : 1)
+                } else {
+                    canvas.toggleChrome()
+                }
             } else {
                 canvas.toggleChrome()
             }

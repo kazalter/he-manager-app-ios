@@ -9,17 +9,20 @@ struct ComicStrip: UIViewRepresentable {
     let jump: Int
     let jumpRevision: Int
     let onPage: (Int) -> Void
+    var onTapChrome: (() -> Void)? = nil
 
     func makeUIView(context: Context) -> StripScroll {
         let view = StripScroll()
         view.jumpRevision = jumpRevision
         view.onPage = onPage
+        view.onTapChrome = onTapChrome
         view.configure(mediaID: mediaID, api: api, dimensions: dimensions, initial: initial)
         return view
     }
 
     func updateUIView(_ view: StripScroll, context: Context) {
         view.onPage = onPage
+        view.onTapChrome = onTapChrome
         if view.jumpRevision != jumpRevision {
             view.jumpRevision = jumpRevision
             view.go(to: jump)
@@ -29,7 +32,7 @@ struct ComicStrip: UIViewRepresentable {
     static func dismantleUIView(_ uiView: StripScroll, coordinator: ()) { uiView.stop() }
 }
 
-final class StripScroll: UIScrollView, UIScrollViewDelegate {
+final class StripScroll: UIScrollView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
     private struct Anchor {
         let page: Int
         var fraction: CGFloat = 0
@@ -51,8 +54,10 @@ final class StripScroll: UIScrollView, UIScrollViewDelegate {
     private var geometryDirty = false
     private var updating = false
     private var reported = -1
+    private var singleTapGesture: UITapGestureRecognizer?
     var jumpRevision = 0
     var onPage: ((Int) -> Void)?
+    var onTapChrome: (() -> Void)?
 
     func configure(mediaID: Int, api: API, dimensions: [[Int]?], initial: Int) {
         self.mediaID = mediaID
@@ -67,6 +72,7 @@ final class StripScroll: UIScrollView, UIScrollViewDelegate {
         minimumZoomScale = 1
         maximumZoomScale = 5
         bouncesZoom = false
+        showsHorizontalScrollIndicator = false
         contentInsetAdjustmentBehavior = .never
         cache.totalCostLimit = 48 * 1024 * 1024
         cache.countLimit = 18
@@ -75,7 +81,13 @@ final class StripScroll: UIScrollView, UIScrollViewDelegate {
 
         let doubleTap = UITapGestureRecognizer(target: self, action: #selector(toggleZoom(_:)))
         doubleTap.numberOfTapsRequired = 2
+        let singleTap = UITapGestureRecognizer(target: self, action: #selector(handleSingleTap(_:)))
+        singleTap.numberOfTapsRequired = 1
+        singleTap.require(toFail: doubleTap)
+        singleTap.delegate = self
         addGestureRecognizer(doubleTap)
+        addGestureRecognizer(singleTap)
+        singleTapGesture = singleTap
     }
 
     override func layoutSubviews() {
@@ -226,6 +238,7 @@ final class StripScroll: UIScrollView, UIScrollViewDelegate {
         for task in loads.values { task.cancel() }
         loads.removeAll()
         onPage = nil
+        onTapChrome = nil
     }
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { paper }
@@ -234,6 +247,27 @@ final class StripScroll: UIScrollView, UIScrollViewDelegate {
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
         if !updating, zoomScale == minimumZoomScale, geometryDirty { setNeedsLayout() }
         render()
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if gestureRecognizer === singleTapGesture {
+            var current: UIView? = touch.view
+            while let view = current {
+                if view is UIControl { return false }
+                current = view.superview
+            }
+        }
+        return true
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRequireFailureOf otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        gestureRecognizer === singleTapGesture && otherGestureRecognizer is UIScreenEdgePanGestureRecognizer
+    }
+
+    @objc private func handleSingleTap(_ gesture: UITapGestureRecognizer) {
+        guard gesture.state == .ended else { return }
+        onTapChrome?()
     }
 
     @objc private func toggleZoom(_ gesture: UITapGestureRecognizer) {
