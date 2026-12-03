@@ -1,4 +1,4 @@
-import AVKit
+import AVFoundation
 import Combine
 import MediaPlayer
 import SwiftUI
@@ -77,6 +77,9 @@ private final class Playback: ObservableObject {
     @Published private(set) var selected = 0
     @Published private(set) var loading = true
     @Published private(set) var problem: String?
+    @Published private(set) var isPaused = true
+    @Published private(set) var isMuted = false
+    @Published private(set) var completed = false
 
     private let sessionID = UUID()
     private var durations: [Double?] = []
@@ -90,7 +93,7 @@ private final class Playback: ObservableObject {
     private var lastSaved: (seconds: Int, complete: Bool)?
     private var pendingSeek: (id: UUID, seconds: Double)?
     private var active = false
-    private var completed = false
+    private var pageActive = true
     private var wantsPlayback = false
     private var interrupted = false
     private var resumeAfterInterruption = false
@@ -111,7 +114,23 @@ private final class Playback: ObservableObject {
         let known = media?.kind == .audio ? track?.duration ?? 0 : Double(media?.duration ?? 0)
         return (0..<Double(Int.max)).contains(known) ? known : 0
     }
-    var isPaused: Bool { player.timeControlStatus == .paused }
+
+    func isPrepared(for mediaID: Int) -> Bool {
+        media?.id == mediaID && active && problem == nil
+    }
+
+    func setPageActive(_ isActive: Bool) {
+        pageActive = isActive
+        if !isActive {
+            wantsPlayback = false
+            resumeAfterInterruption = false
+            player.pause()
+            isPaused = true
+            save(force: true)
+            sessionNeedsReactivation = true
+            publishNowPlaying()
+        }
+    }
 
     func prepare(_ media: Media, shelf: Shelf) async {
         stop()
@@ -162,7 +181,7 @@ private final class Playback: ObservableObject {
         selected = index
         problem = nil
         loading = true
-        wantsPlayback = !interrupted
+        wantsPlayback = !interrupted && pageActive
         publishNowPlaying()
         do {
             var start: Double = 0
@@ -173,10 +192,14 @@ private final class Playback: ObservableObject {
             let asset = AVURLAsset(url: try stream(index))
             guard try await asset.load(.isPlayable) else { throw ServerError("系统播放器不支持此文件的编码。") }
             try validate(request)
-            let mode: AVAudioSession.Mode = media.kind == .audio ? .default : .moviePlayback
-            try await PlaybackAudioSession.activate(for: sessionID, mode: mode, force: sessionNeedsReactivation)
-            try validate(request)
-            sessionNeedsReactivation = false
+            if pageActive {
+                let mode: AVAudioSession.Mode = media.kind == .audio ? .default : .moviePlayback
+                try await PlaybackAudioSession.activate(for: sessionID, mode: mode, force: sessionNeedsReactivation)
+                try validate(request)
+                sessionNeedsReactivation = false
+            } else {
+                sessionNeedsReactivation = true
+            }
             let item = AVPlayerItem(asset: asset)
             prefix = start
             player.replaceCurrentItem(with: item)
@@ -189,7 +212,7 @@ private final class Playback: ObservableObject {
             observe(item, request: request)
             active = true
             loading = false
-            if wantsPlayback { player.play() }
+            if wantsPlayback && pageActive { player.play() }
             publishNowPlaying()
         } catch {
             report(error, request)
@@ -207,7 +230,7 @@ private final class Playback: ObservableObject {
     }
 
     func resume() {
-        guard !interrupted else { return }
+        guard !interrupted, pageActive else { return }
         wantsPlayback = true
         guard active else { return }
         let restart = completed || (duration > 0 && elapsed >= duration)
@@ -217,7 +240,7 @@ private final class Playback: ObservableObject {
             Task { [weak self] in
                 guard let self else { return }
                 try? await PlaybackAudioSession.activate(for: self.sessionID, mode: mode, force: true)
-                guard self.generation == request, self.active, self.wantsPlayback, !self.interrupted else { return }
+                guard self.generation == request, self.active, self.wantsPlayback, self.pageActive, !self.interrupted else { return }
                 self.sessionNeedsReactivation = false
                 if restart {
                     self.seek(to: 0, autoPlay: true)
@@ -240,13 +263,29 @@ private final class Playback: ObservableObject {
         wantsPlayback = false
         resumeAfterInterruption = false
         player.pause()
+        isPaused = true
         save(force: true)
         publishNowPlaying()
     }
 
     func toggle() {
-        if isPaused { resume() }
+        if player.timeControlStatus == .paused { resume() }
         else { pause() }
+    }
+
+    func toggleMute() {
+        let next = !isMuted
+        player.isMuted = next
+        isMuted = next
+    }
+
+    func setTemporarySpeedBoost(_ active: Bool) {
+        if active {
+            guard player.timeControlStatus != .paused else { return }
+            player.rate = 2.0
+        } else if player.rate > 0 {
+            player.rate = player.defaultRate
+        }
     }
 
     func seek(to seconds: Double, autoPlay: Bool = false) {
@@ -262,7 +301,7 @@ private final class Playback: ObservableObject {
                                             toleranceBefore: .zero, toleranceAfter: .zero)
             guard request == generation, pendingSeek?.id == id else { return }
             pendingSeek = nil
-            if autoPlay, wantsPlayback, !interrupted { player.play() }
+            if autoPlay, wantsPlayback, pageActive, !interrupted { player.play() }
             if success { save(force: true) }
             publishNowPlaying()
         }
@@ -313,6 +352,7 @@ private final class Playback: ObservableObject {
     private func clearPlayer() {
         active = false
         completed = false
+        isPaused = true
         lastSaved = nil
         pendingSeek = nil
         if let periodic {
@@ -336,10 +376,11 @@ private final class Playback: ObservableObject {
                     self.publishNowPlaying()
                 }
             }.store(in: &playerEvents)
-        player.publisher(for: \.timeControlStatus, options: [.new])
+        player.publisher(for: \.timeControlStatus, options: [.initial, .new])
             .receive(on: DispatchQueue.main)
             .sink { [weak self] state in
                 guard let self, self.generation == request else { return }
+                self.isPaused = state == .paused
                 if self.media?.kind == .video, !self.interrupted {
                     self.wantsPlayback = state != .paused
                 }
@@ -534,60 +575,674 @@ private final class Playback: ObservableObject {
 
 struct PlayerView: View {
     let media: Media
+    var isActive: Bool = true
+    var positionText: String? = nil
+    var onClose: (() -> Void)? = nil
+    var onChromeChange: ((Bool) -> Void)? = nil
+
     @EnvironmentObject private var shelf: Shelf
     @Environment(\.scenePhase) private var phase
     @StateObject private var playback = Playback()
     @State private var attempt = 0
 
+    init(
+        media: Media,
+        isActive: Bool = true,
+        positionText: String? = nil,
+        onClose: (() -> Void)? = nil,
+        onChromeChange: ((Bool) -> Void)? = nil
+    ) {
+        self.media = media
+        self.isActive = isActive
+        self.positionText = positionText
+        self.onClose = onClose
+        self.onChromeChange = onChromeChange
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
+        Group {
             if media.kind == .audio {
-                AudioDeck(media: media, playback: playback) { attempt += 1 }
-            } else {
-                ZStack {
-                    Color.black
-                    NativePlayer(player: playback.player).accessibilityIdentifier("nativePlayer")
-                    if playback.loading { ProgressView().tint(.white) }
-                    if let error = playback.problem {
-                        RetryView(message: error) { attempt += 1 }.preferredColorScheme(.dark).background(.black)
-                    }
-                }.frame(maxHeight: .infinity)
-            }
-            if media.kind == .audio {
-                List(Array(playback.tracks.enumerated()), id: \.offset) { index, track in
-                    Button {
-                        Task { await playback.play(index: index) }
-                    } label: {
-                        HStack(spacing: 12) {
-                            if index == playback.selected { Image(systemName: "waveform").foregroundStyle(Color.heAccent) }
-                            else { Text("\(index + 1)").monospacedDigit().foregroundStyle(.secondary) }
-                            Text(track.title).foregroundStyle(.primary)
-                            Spacer()
-                            if let duration = track.duration, duration > 0, duration < Double(Int.max) {
-                                Text(Int(duration).clockTime).font(.caption).foregroundStyle(.secondary)
+                VStack(spacing: 0) {
+                    AudioDeck(media: media, playback: playback) { attempt += 1 }
+                    List(Array(playback.tracks.enumerated()), id: \.offset) { index, track in
+                        Button {
+                            Task { await playback.play(index: index) }
+                        } label: {
+                            HStack(spacing: 12) {
+                                if index == playback.selected { Image(systemName: "waveform").foregroundStyle(Color.heAccent) }
+                                else { Text("\(index + 1)").monospacedDigit().foregroundStyle(.secondary) }
+                                Text(track.title).foregroundStyle(.primary)
+                                Spacer()
+                                if let duration = track.duration, duration > 0, duration < Double(Int.max) {
+                                    Text(Int(duration).clockTime).font(.caption).foregroundStyle(.secondary)
+                                }
                             }
-                        }
-                    }.accessibilityIdentifier("track-\(index + 1)")
-                }.listStyle(.plain)
+                        }.accessibilityIdentifier("track-\(index + 1)")
+                    }.listStyle(.plain)
+                }
+            } else {
+                VideoPlayerDeck(
+                    playback: playback,
+                    isActive: isActive,
+                    positionText: positionText,
+                    onClose: onClose,
+                    onChromeChange: onChromeChange
+                ) {
+                    attempt += 1
+                }
             }
-        }.task(id: attempt) { await playback.prepare(media, shelf: shelf) }
-            .onChange(of: phase) { _, value in
-                if value != .active { playback.save(force: true, enteringBackground: value == .background) }
+        }
+        .task(id: "\(media.id)/\(attempt)/\(isActive)") {
+            playback.setPageActive(isActive)
+            guard isActive else { return }
+            if playback.isPrepared(for: media.id) {
+                playback.resume()
+            } else {
+                await playback.prepare(media, shelf: shelf)
             }
-            .onDisappear { playback.stop() }
+        }
+        .onChange(of: phase) { _, value in
+            if value != .active { playback.save(force: true, enteringBackground: value == .background) }
+        }
+        .onDisappear { playback.stop() }
     }
 }
 
-private struct NativePlayer: UIViewControllerRepresentable {
-    let player: AVPlayer
-    func makeUIViewController(context: Context) -> AVPlayerViewController {
-        let controller = AVPlayerViewController()
-        controller.player = player
-        controller.allowsPictureInPicturePlayback = true
-        controller.entersFullScreenWhenPlaybackBegins = false
-        return controller
+private struct VideoPlayerDeck: View {
+    private enum SeekDirection {
+        case backward
+        case forward
     }
-    func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {}
+
+    private struct SeekFeedback: Equatable {
+        let id = UUID()
+        let direction: SeekDirection
+    }
+
+    @ObservedObject var playback: Playback
+    let isActive: Bool
+    let positionText: String?
+    let onClose: (() -> Void)?
+    let onChromeChange: ((Bool) -> Void)?
+    let retry: () -> Void
+
+    @ObservedObject private var orientation = OrientationLock.shared
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("videoPlaybackRate") private var rate = 1.0
+    @State private var showControls = false
+    @State private var scrubbing: Double?
+    @State private var isSpeedBoosting = false
+    @State private var seekIndicator: SeekFeedback?
+    @State private var autoHideTask: Task<Void, Never>?
+    @State private var seekFeedbackTask: Task<Void, Never>?
+
+    private var effectiveChromeVisible: Bool { showControls || playback.problem != nil }
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            VideoSurface(
+                player: playback.player,
+                onSingleTap: handleSingleTap,
+                onDoubleTapLeft: { handleDoubleTapSeek(-10) },
+                onDoubleTapRight: { handleDoubleTapSeek(10) },
+                onDoubleTapCenter: handleCenterDoubleTap,
+                onLongPressChanged: handleLongPressChanged
+            )
+            .ignoresSafeArea()
+            .accessibilityIdentifier("nativePlayer")
+
+            if playback.loading && playback.problem == nil {
+                ProgressView()
+                    .controlSize(.large)
+                    .tint(.white)
+                    .allowsHitTesting(false)
+            }
+
+            if let error = playback.problem {
+                RetryView(message: error, action: retry)
+                    .preferredColorScheme(.dark)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color.black.ignoresSafeArea())
+            }
+
+            seekFeedbackOverlay
+
+            if isSpeedBoosting {
+                VStack {
+                    HStack(spacing: 6) {
+                        Image(systemName: "forward.fill")
+                            .font(.caption.weight(.bold))
+                        Text("2× 倍速播放中")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(.black.opacity(0.62), in: Capsule())
+                    .overlay(Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 0.5))
+                    .padding(.top, 14)
+                    Spacer()
+                }
+                .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                .allowsHitTesting(false)
+            }
+
+            VStack(spacing: 0) {
+                if effectiveChromeVisible {
+                    topOverlay
+                        .transition(.opacity)
+                }
+                Spacer(minLength: 0)
+                if showControls && !playback.loading && playback.problem == nil {
+                    bottomOverlay
+                        .transition(.opacity)
+                }
+            }
+
+            if showControls && !playback.loading && playback.problem == nil {
+                Button {
+                    playback.toggle()
+                    if playback.isPaused {
+                        cancelAutoHide()
+                    } else {
+                        scheduleAutoHide()
+                    }
+                } label: {
+                    Image(systemName: playback.isPaused ? "play.fill" : "pause.fill")
+                        .font(.system(size: 24, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .offset(x: playback.isPaused ? 2 : 0)
+                        .frame(width: 56, height: 56)
+                        .background(.black.opacity(0.5), in: Circle())
+                        .overlay(Circle().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
+                }
+                .accessibilityLabel(playback.isPaused ? "播放" : "暂停")
+                .transition(.opacity.combined(with: .scale(scale: 0.92)))
+            }
+        }
+        .background(
+            GeometryReader { proxy in
+                Color.clear
+                    .onChange(of: proxy.size, initial: true) { _, _ in
+                        orientation.syncFromCurrentScene()
+                    }
+            }
+        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onChange(of: rate, initial: true) { _, newRate in
+            playback.setRate(newRate)
+        }
+        .onChange(of: effectiveChromeVisible, initial: true) { _, visible in
+            if isActive { onChromeChange?(visible) }
+        }
+        .onChange(of: isActive) { _, active in
+            if active {
+                onChromeChange?(effectiveChromeVisible)
+                if showControls { scheduleAutoHide() }
+            } else {
+                cancelAutoHide()
+                endSpeedBoost()
+                scrubbing = nil
+            }
+        }
+        .onChange(of: playback.isPaused) { _, paused in
+            if paused {
+                cancelAutoHide()
+                endSpeedBoost()
+            } else if showControls {
+                scheduleAutoHide()
+            }
+        }
+        .onChange(of: playback.completed) { _, completed in
+            if completed && isActive {
+                withAnimation(.easeInOut(duration: 0.25)) { showControls = true }
+                cancelAutoHide()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
+            orientation.syncFromCurrentScene()
+        }
+        .onDisappear {
+            cancelAutoHide()
+            seekFeedbackTask?.cancel()
+            seekFeedbackTask = nil
+            endSpeedBoost()
+        }
+    }
+
+    private var topOverlay: some View {
+        HStack(spacing: 10) {
+            Button(action: handleBackButton) {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 40, height: 40)
+                    .background(.black.opacity(0.48), in: Circle())
+                    .overlay(Circle().strokeBorder(.white.opacity(0.16), lineWidth: 0.5))
+            }
+            .accessibilityIdentifier("closeViewer")
+            .accessibilityLabel("返回")
+
+            if showControls, let positionText, !positionText.isEmpty {
+                Text(positionText)
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .frame(height: 32)
+                    .background(.black.opacity(0.45), in: Capsule())
+                    .overlay(Capsule().strokeBorder(.white.opacity(0.14), lineWidth: 0.5))
+            }
+
+            Spacer()
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+        .padding(.bottom, 16)
+        .background {
+            if showControls && playback.problem == nil {
+                LinearGradient(
+                    colors: [.black.opacity(0.62), .clear],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .ignoresSafeArea(edges: [.top, .horizontal])
+            }
+        }
+    }
+
+    private var bottomOverlay: some View {
+        TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+            let elapsed = playback.elapsed
+            let length = playback.duration
+            let position = min(max(length, 0), max(0, scrubbing ?? elapsed))
+
+            VStack(spacing: 6) {
+                VideoScrubber(
+                    value: position,
+                    duration: length,
+                    isScrubbing: scrubbing != nil,
+                    onChanged: { target in
+                        cancelAutoHide()
+                        scrubbing = target
+                    },
+                    onEnded: { target in
+                        playback.seek(to: target)
+                        playback.save(force: true)
+                        scrubbing = nil
+                        scheduleAutoHide()
+                    }
+                )
+
+                HStack(spacing: 6) {
+                    Text("\(Int(position).clockTime) / \(Int(length).clockTime)")
+                        .font(.caption.weight(.medium).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.92))
+
+                    Spacer()
+
+                    Button {
+                        playback.toggleMute()
+                        scheduleAutoHide()
+                    } label: {
+                        Image(systemName: playback.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 36, height: 36)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("静音")
+                    .accessibilityValue(playback.isMuted ? "已开启" : "已关闭")
+
+                    Menu {
+                        ForEach([0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { speed in
+                            Button {
+                                rate = speed
+                                scheduleAutoHide()
+                            } label: {
+                                if rate == speed {
+                                    Label("\(speed.formatted())×", systemImage: "checkmark")
+                                } else {
+                                    Text("\(speed.formatted())×")
+                                }
+                            }
+                        }
+                    } label: {
+                        Text("\(rate.formatted())×")
+                            .font(.caption.weight(.bold).monospacedDigit())
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .frame(minWidth: 40, minHeight: 36)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("播放速度")
+
+                    Button {
+                        orientation.toggleLandscape()
+                        scheduleAutoHide()
+                    } label: {
+                        Image(systemName: orientation.isLandscape
+                            ? "arrow.down.right.and.arrow.up.left"
+                            : "arrow.up.left.and.arrow.down.right")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 36, height: 36)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("video-fullscreen-toggle")
+                    .accessibilityLabel(orientation.isLandscape ? "退出横屏" : "横屏全屏")
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 20)
+            .padding(.bottom, 12)
+            .background {
+                LinearGradient(
+                    colors: [.clear, .black.opacity(0.75)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .ignoresSafeArea(edges: [.bottom, .horizontal])
+            }
+        }
+    }
+
+    private var seekFeedbackOverlay: some View {
+        HStack {
+            Group {
+                if seekIndicator?.direction == .backward {
+                    seekBadge(icon: "gobackward.10", text: "-10 秒")
+                }
+            }
+            .frame(maxWidth: .infinity)
+
+            Spacer()
+                .frame(maxWidth: .infinity)
+
+            Group {
+                if seekIndicator?.direction == .forward {
+                    seekBadge(icon: "goforward.10", text: "+10 秒")
+                }
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .padding(.horizontal, 16)
+        .allowsHitTesting(false)
+    }
+
+    private func seekBadge(icon: String, text: String) -> some View {
+        VStack(spacing: 4) {
+            Image(systemName: icon)
+                .font(.system(size: 22, weight: .semibold))
+            Text(text)
+                .font(.caption.weight(.semibold).monospacedDigit())
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(.black.opacity(0.58), in: Capsule())
+        .overlay(Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 0.5))
+        .transition(.opacity.combined(with: .scale(scale: 0.9)))
+    }
+
+    private func handleBackButton() {
+        if orientation.isLandscape {
+            orientation.exitLandscapeToPortrait()
+        } else if let onClose {
+            onClose()
+        } else {
+            dismiss()
+        }
+    }
+
+    private func handleSingleTap() {
+        withAnimation(.easeInOut(duration: 0.22)) {
+            showControls.toggle()
+        }
+        if showControls {
+            scheduleAutoHide()
+        } else {
+            cancelAutoHide()
+        }
+    }
+
+    private func handleDoubleTapSeek(_ delta: Double) {
+        guard !playback.loading, playback.problem == nil else { return }
+        let base = scrubbing ?? playback.elapsed
+        playback.seek(to: base + delta)
+        showSeekIndicator(delta < 0 ? .backward : .forward)
+        if showControls { scheduleAutoHide() }
+    }
+
+    private func handleCenterDoubleTap() {
+        guard !playback.loading, playback.problem == nil else { return }
+        playback.toggle()
+        if playback.isPaused {
+            cancelAutoHide()
+        } else if showControls {
+            scheduleAutoHide()
+        }
+    }
+
+    private func handleLongPressChanged(_ pressing: Bool) {
+        if pressing {
+            guard !playback.loading, playback.problem == nil, !playback.isPaused else { return }
+            playback.setTemporarySpeedBoost(true)
+            withAnimation(.easeInOut(duration: 0.16)) { isSpeedBoosting = true }
+        } else {
+            endSpeedBoost()
+        }
+    }
+
+    private func endSpeedBoost() {
+        guard isSpeedBoosting else { return }
+        playback.setTemporarySpeedBoost(false)
+        withAnimation(.easeInOut(duration: 0.16)) { isSpeedBoosting = false }
+    }
+
+    private func showSeekIndicator(_ direction: SeekDirection) {
+        seekFeedbackTask?.cancel()
+        let feedback = SeekFeedback(direction: direction)
+        withAnimation(.easeOut(duration: 0.12)) {
+            seekIndicator = feedback
+        }
+        seekFeedbackTask = Task {
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled, seekIndicator?.id == feedback.id else { return }
+            withAnimation(.easeOut(duration: 0.2)) {
+                seekIndicator = nil
+            }
+        }
+    }
+
+    private func scheduleAutoHide() {
+        autoHideTask?.cancel()
+        guard showControls, !playback.isPaused, scrubbing == nil, playback.problem == nil, isActive else { return }
+        autoHideTask = Task {
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled, showControls, !playback.isPaused, scrubbing == nil, playback.problem == nil else { return }
+            withAnimation(.easeInOut(duration: 0.25)) {
+                showControls = false
+            }
+        }
+    }
+
+    private func cancelAutoHide() {
+        autoHideTask?.cancel()
+        autoHideTask = nil
+    }
+}
+
+private struct VideoScrubber: View {
+    let value: Double
+    let duration: Double
+    let isScrubbing: Bool
+    let onChanged: (Double) -> Void
+    let onEnded: (Double) -> Void
+
+    @State private var dragging = false
+
+    private var progress: CGFloat {
+        guard duration > 0 else { return 0 }
+        return CGFloat(min(1, max(0, value / duration)))
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            let width = max(1, proxy.size.width)
+            let active = dragging || isScrubbing
+            let trackHeight: CGFloat = active ? 7 : 4
+            let knobSize: CGFloat = active ? 16 : 12
+            let fillWidth = width * progress
+            let knobOffset = min(max(0, fillWidth - knobSize / 2), max(0, width - knobSize))
+
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(.white.opacity(0.3))
+                    .frame(height: trackHeight)
+                Capsule()
+                    .fill(.white)
+                    .frame(width: max(0, fillWidth), height: trackHeight)
+                Circle()
+                    .fill(.white)
+                    .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
+                    .frame(width: knobSize, height: knobSize)
+                    .offset(x: knobOffset)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { gesture in
+                        guard duration > 0 else { return }
+                        if !dragging {
+                            withAnimation(.easeOut(duration: 0.12)) { dragging = true }
+                        }
+                        let ratio = min(1, max(0, gesture.location.x / width))
+                        onChanged(Double(ratio) * duration)
+                    }
+                    .onEnded { gesture in
+                        guard duration > 0 else { return }
+                        let ratio = min(1, max(0, gesture.location.x / width))
+                        let target = Double(ratio) * duration
+                        withAnimation(.easeOut(duration: 0.15)) { dragging = false }
+                        onEnded(target)
+                    }
+            )
+        }
+        .frame(height: 32)
+        .opacity(duration > 0 ? 1 : 0.45)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("视频进度")
+        .accessibilityValue(Int(value).clockTime)
+        .accessibilityAdjustableAction { direction in
+            guard duration > 0 else { return }
+            let step = max(5, duration * 0.05)
+            switch direction {
+            case .increment:
+                onEnded(min(duration, value + step))
+            case .decrement:
+                onEnded(max(0, value - step))
+            @unknown default:
+                break
+            }
+        }
+    }
+}
+
+private struct VideoSurface: UIViewRepresentable {
+    let player: AVPlayer
+    let onSingleTap: () -> Void
+    let onDoubleTapLeft: () -> Void
+    let onDoubleTapRight: () -> Void
+    let onDoubleTapCenter: () -> Void
+    let onLongPressChanged: (Bool) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(surface: self) }
+
+    func makeUIView(context: Context) -> PlayerLayerView {
+        let view = PlayerLayerView()
+        view.backgroundColor = .black
+        view.playerLayer.videoGravity = .resizeAspect
+        view.playerLayer.player = player
+
+        let doubleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleDoubleTap(_:)))
+        doubleTap.numberOfTapsRequired = 2
+        doubleTap.cancelsTouchesInView = false
+        doubleTap.delaysTouchesBegan = false
+
+        let singleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleSingleTap(_:)))
+        singleTap.numberOfTapsRequired = 1
+        singleTap.require(toFail: doubleTap)
+        singleTap.cancelsTouchesInView = false
+        singleTap.delaysTouchesBegan = false
+
+        let longPress = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleLongPress(_:)))
+        longPress.minimumPressDuration = 0.35
+        longPress.allowableMovement = 12
+        longPress.cancelsTouchesInView = false
+        longPress.delaysTouchesBegan = false
+
+        view.addGestureRecognizer(doubleTap)
+        view.addGestureRecognizer(singleTap)
+        view.addGestureRecognizer(longPress)
+        return view
+    }
+
+    func updateUIView(_ uiView: PlayerLayerView, context: Context) {
+        context.coordinator.surface = self
+        if uiView.playerLayer.player !== player {
+            uiView.playerLayer.player = player
+        }
+        if uiView.playerLayer.videoGravity != .resizeAspect {
+            uiView.playerLayer.videoGravity = .resizeAspect
+        }
+    }
+
+    final class PlayerLayerView: UIView {
+        override static var layerClass: AnyClass { AVPlayerLayer.self }
+
+        var playerLayer: AVPlayerLayer {
+            layer as! AVPlayerLayer
+        }
+    }
+
+    final class Coordinator: NSObject {
+        var surface: VideoSurface
+
+        init(surface: VideoSurface) {
+            self.surface = surface
+        }
+
+        @objc func handleSingleTap(_ gesture: UITapGestureRecognizer) {
+            guard gesture.state == .ended else { return }
+            surface.onSingleTap()
+        }
+
+        @objc func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
+            guard gesture.state == .ended, let view = gesture.view, view.bounds.width > 0 else { return }
+            let fraction = gesture.location(in: view).x / view.bounds.width
+            if fraction < 0.35 {
+                surface.onDoubleTapLeft()
+            } else if fraction > 0.65 {
+                surface.onDoubleTapRight()
+            } else {
+                surface.onDoubleTapCenter()
+            }
+        }
+
+        @objc func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
+            switch gesture.state {
+            case .began:
+                surface.onLongPressChanged(true)
+            case .ended, .cancelled, .failed:
+                surface.onLongPressChanged(false)
+            default:
+                break
+            }
+        }
+    }
 }
 
 private struct AudioDeck: View {
