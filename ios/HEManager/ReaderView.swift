@@ -47,11 +47,13 @@ struct ReaderView: View {
 
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
+            // Comic pages sit on black. A single image stays transparent so that pulling it down moves
+            // just the picture over the stage's fading backdrop, like Photos.
+            (isBook ? Color.black : Color.clear).ignoresSafeArea()
             if let bookProblem {
                 RetryView(message: bookProblem) { revision += 1 }
                     .environment(\.colorScheme, .dark)
-            } else if stripActive, let count {
+            } else if stripActive, count != nil {
                 ComicStrip(
                     mediaID: media.id,
                     api: shelf.api,
@@ -59,28 +61,32 @@ struct ReaderView: View {
                     initial: page,
                     jump: jump,
                     jumpRevision: jumpRevision,
-                    onPage: { current in
-                        page = current
-                        shelf.savePosition(media.id, current, status: current == count - 1 ? "viewed" : "viewing")
-                    },
+                    onPage: { current in page = current },
                     onTapChrome: toggleChrome
                 )
                 .ignoresSafeArea()
+            } else if isBook, let count {
+                bookPager(count: count)
+            } else if isBook {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: toggleChrome)
+                    .overlay { ProgressView().tint(.white) }
             } else if let pageProblem, pageProblem.page == page {
                 RetryView(message: pageProblem.message) { retry += 1 }
                     .environment(\.colorScheme, .dark)
-            } else if let image = (displayed?.page == page ? displayed?.image : nil) ?? (isBook ? images.cached(at: page) : nil) {
+            } else if let image = displayed?.image {
                 ZoomCanvas(
                     image: image,
-                    canTurn: isBook,
+                    canTurn: false,
                     rightToLeft: rightToLeft,
+                    isCurrent: true,
                     move: turn,
                     toggleChrome: toggleChrome,
                     onZoomChange: onZoomChange
                 )
-                .id(page)
                 .ignoresSafeArea()
-                .accessibilityLabel(isBook ? "第 \(page + 1) 页" : media.title)
+                .accessibilityLabel(media.title)
                 .accessibilityIdentifier("readerImage")
             } else {
                 Color.clear
@@ -106,12 +112,20 @@ struct ReaderView: View {
         .toolbar(.hidden, for: .navigationBar)
         .onAppear { onChromeChange?(showChrome) }
         .onChange(of: showChrome) { _, visible in onChromeChange?(visible) }
-        .onChange(of: page) { _, _ in onZoomChange?(false) }
+        .onChange(of: page) { _, current in
+            onZoomChange?(false)
+            pageChanged(to: current)
+        }
         .onChange(of: stripActive) { _, active in
-            if active { onZoomChange?(false) }
+            if active {
+                onZoomChange?(false)
+                images.clear()
+            } else {
+                pageChanged(to: page)
+            }
         }
         .task(id: revision) { await loadBook() }
-        .task(id: "\(count ?? -1)/\(page)/\(retry)/\(stripActive)") { await loadPage() }
+        .task(id: "\(count ?? -1)/\(retry)") { await loadImage() }
         .onDisappear {
             images.cancelLoads()
             onZoomChange?(false)
@@ -309,53 +323,84 @@ struct ReaderView: View {
             guard n > 0 else { throw ServerError("这部作品没有可读取的页面。") }
             dimensions = info?.pageDimensions?.count == n ? (info?.pageDimensions ?? []) : Array(repeating: nil, count: n)
             let target = initialPage ?? current.progress
-            page = min(max(0, target), n - 1)
+            let opening = min(max(0, target), n - 1)
+            let moved = opening != page
+            page = opening
             jump = page
             count = n
+            // A moved page reports itself through onChange(of: page); page 0 needs this explicit call.
+            if isBook && !moved { pageChanged(to: page) }
         } catch {
             if !Task.isCancelled { bookProblem = error.localizedDescription }
         }
     }
 
-    private func loadPage() async {
-        guard let count else { return }
-        if stripActive {
-            displayed = nil
-            pageProblem = nil
-            images.clear()
-            return
-        }
-
-        let current = page
-        images.cancelLoads(except: current)
+    /// Single image works only. Comic pages load inside their own pager cells.
+    private func loadImage() async {
+        guard count != nil, !isBook else { return }
         displayed = nil
         pageProblem = nil
         do {
-            let result: UIImage
-            if isBook {
-                result = try await images.image(at: current, mediaID: media.id, api: shelf.api)
-            } else {
-                let bytes = try await shelf.api.data("mobile/stream/\(media.id)").0
-                result = try await decodedImage(bytes, maxPixels: 6144)
-            }
+            let bytes = try await shelf.api.data("mobile/stream/\(media.id)").0
+            let result = try await decodedImage(bytes, maxPixels: 6144, minWidth: 2048)
             try Task.checkCancellation()
-            displayed = (current, result)
-            if isBook {
-                shelf.savePosition(media.id, current, status: current == count - 1 ? "viewed" : "viewing")
-                await images.prefetch([current + 1, current - 1].filter { (0..<count).contains($0) },
-                                      mediaID: media.id, api: shelf.api)
-            } else {
-                _ = try? await shelf.api.patch(media.id, ["view_status": "viewed"])
-            }
+            displayed = (0, result)
+            _ = try? await shelf.api.patch(media.id, ["view_status": "viewed"])
         } catch {
             guard !Task.isCancelled else { return }
-            let message = isBook ? "第 \(current + 1) 页载入失败\n\(error.localizedDescription)" : error.localizedDescription
-            pageProblem = (current, message)
+            pageProblem = (0, error.localizedDescription)
         }
     }
 
+    private func pageChanged(to current: Int) {
+        guard isBook, let count, (0..<count).contains(current) else { return }
+        shelf.savePosition(media.id, current, status: current == count - 1 ? "viewed" : "viewing")
+        guard !stripActive else { return }
+        images.cancelLoads(keeping: max(0, current - 1)...min(count - 1, current + 2))
+        // The neighbours on either side render (and load) themselves; warm the one after them too.
+        let ahead = current + 2
+        if ahead < count {
+            Task { await images.prefetch([ahead], mediaID: media.id, api: shelf.api) }
+        }
+    }
+
+    private func bookPager(count: Int) -> some View {
+        // Reversing the order makes the pager read right to left: the next page sits on the left.
+        let order = rightToLeft ? Array((0..<count).reversed()) : Array(0..<count)
+        return TabView(selection: $page) {
+            // Every page keeps the same view identity and structure. The pager is lazy, so only pages
+            // near the screen exist; swapping placeholders in and out as `page` changes would reshape
+            // the pager mid-swipe and make it skip a page.
+            ForEach(order, id: \.self) { n in
+                BookPage(
+                    index: n,
+                    mediaID: media.id,
+                    api: shelf.api,
+                    images: images,
+                    rightToLeft: rightToLeft,
+                    isCurrent: n == page,
+                    move: turn,
+                    toggleChrome: toggleChrome,
+                    onZoomChange: n == page ? onZoomChange : nil
+                )
+                .tag(n)
+            }
+        }
+        .tabViewStyle(.page(indexDisplayMode: .never))
+        .background(Color.black)
+        .ignoresSafeArea()
+        .id(rightToLeft)
+        .accessibilityIdentifier("bookPager")
+    }
+
     private func turn(_ delta: Int) {
-        if let count, (0..<count).contains(page + delta) { go(page + delta) }
+        guard let count, (0..<count).contains(page + delta) else { return }
+        if stripActive {
+            go(page + delta)
+        } else {
+            // A one-page turn slides like a swipe; longer jumps (slider, page input) cut directly.
+            withAnimation(.easeInOut(duration: 0.28)) { page += delta }
+        }
     }
 
     private func go(_ target: Int) {
@@ -374,8 +419,10 @@ private final class PageImages: ObservableObject {
     private var loads: [Int: (id: UUID, task: Task<UIImage, Error>)] = [:]
 
     init() {
-        cache.totalCostLimit = 32 * 1024 * 1024
-        cache.countLimit = 5
+        // A decoded 2800px page is 10–20 MB. Room for the current page, both neighbours and the
+        // prefetched one ahead, so swiping back and forth never re-decodes.
+        cache.totalCostLimit = 112 * 1024 * 1024
+        cache.countLimit = 7
     }
 
     func cached(at page: Int) -> UIImage? {
@@ -395,7 +442,7 @@ private final class PageImages: ObservableObject {
             id = UUID()
             task = Task {
                 let data = try await api.data("mobile/manga/\(mediaID)/page/\(page)").0
-                return try await decodedImage(data, maxPixels: 2800)
+                return try await decodedImage(data, maxPixels: 2800, minWidth: 1600)
             }
             loads[page] = (id, task)
         }
@@ -419,8 +466,8 @@ private final class PageImages: ObservableObject {
         }
     }
 
-    func cancelLoads(except page: Int? = nil) {
-        for index in Array(loads.keys) where index != page {
+    func cancelLoads(keeping range: ClosedRange<Int>? = nil) {
+        for index in Array(loads.keys) where !(range?.contains(index) ?? false) {
             loads.removeValue(forKey: index)?.task.cancel()
         }
     }
@@ -431,10 +478,71 @@ private final class PageImages: ObservableObject {
     }
 }
 
+/// One page of the single-page pager. Shows a cached bitmap on its first frame when there is one.
+private struct BookPage: View {
+    let index: Int
+    let mediaID: Int
+    let api: API
+    let images: PageImages
+    let rightToLeft: Bool
+    let isCurrent: Bool
+    let move: (Int) -> Void
+    let toggleChrome: () -> Void
+    let onZoomChange: ((Bool) -> Void)?
+    @State private var loaded: UIImage?
+    @State private var problem: String?
+    @State private var retry = 0
+
+    private var image: UIImage? { loaded ?? images.cached(at: index) }
+
+    var body: some View {
+        ZStack {
+            Color.black
+            if let image {
+                ZoomCanvas(
+                    image: image,
+                    canTurn: true,
+                    rightToLeft: rightToLeft,
+                    isCurrent: isCurrent,
+                    move: move,
+                    toggleChrome: toggleChrome,
+                    onZoomChange: onZoomChange
+                )
+                .accessibilityLabel("第 \(index + 1) 页")
+                .accessibilityIdentifier(isCurrent ? "readerImage" : "readerImage-\(index)")
+            } else if let problem {
+                RetryView(message: problem) { retry += 1 }
+                    .environment(\.colorScheme, .dark)
+            } else {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: toggleChrome)
+                    .overlay { ProgressView().tint(.white) }
+            }
+        }
+        .ignoresSafeArea()
+        // Hand the bitmap back to the bounded cache when the page leaves the screen.
+        .onDisappear { loaded = nil }
+        .task(id: retry) {
+            guard image == nil else { return }
+            problem = nil
+            do {
+                let bitmap = try await images.image(at: index, mediaID: mediaID, api: api)
+                try Task.checkCancellation()
+                loaded = bitmap
+            } catch {
+                guard !Task.isCancelled else { return }
+                problem = "第 \(index + 1) 页载入失败\n\(error.localizedDescription)"
+            }
+        }
+    }
+}
+
 private struct ZoomCanvas: UIViewRepresentable {
     let image: UIImage
     let canTurn: Bool
     let rightToLeft: Bool
+    var isCurrent = true
     let move: (Int) -> Void
     let toggleChrome: () -> Void
     let onZoomChange: ((Bool) -> Void)?
@@ -443,7 +551,7 @@ private struct ZoomCanvas: UIViewRepresentable {
 
     func makeUIView(context: Context) -> PageScroll {
         let scroll = PageScroll()
-        scroll.backgroundColor = .black
+        scroll.backgroundColor = .clear
         scroll.minimumZoomScale = 1
         scroll.maximumZoomScale = 5
         scroll.bouncesZoom = false
@@ -476,21 +584,18 @@ private struct ZoomCanvas: UIViewRepresentable {
         scroll.addGestureRecognizer(singleTap)
         context.coordinator.singleTap = singleTap
 
-        if canTurn {
-            for direction in [UISwipeGestureRecognizer.Direction.left, .right] {
-                let gesture = UISwipeGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.swipe(_:)))
-                gesture.direction = direction
-                gesture.delegate = context.coordinator
-                scroll.addGestureRecognizer(gesture)
-                context.coordinator.swipeGestures.append(gesture)
-            }
-        }
         return scroll
     }
 
     func updateUIView(_ scroll: PageScroll, context: Context) {
         context.coordinator.canvas = self
-        context.coordinator.picture.image = image
+        if context.coordinator.picture.image !== image {
+            context.coordinator.picture.image = image
+        }
+        // A page swiped away returns at its fitted size, like Photos.
+        if !isCurrent, scroll.zoomScale > scroll.minimumZoomScale {
+            scroll.setZoomScale(scroll.minimumZoomScale, animated: false)
+        }
     }
 
     final class PageScroll: UIScrollView {
@@ -519,7 +624,6 @@ private struct ZoomCanvas: UIViewRepresentable {
         let picture = UIImageView()
         var canvas: ZoomCanvas
         weak var singleTap: UITapGestureRecognizer?
-        var swipeGestures: [UISwipeGestureRecognizer] = []
         private var reportedZoomed = false
         private let leftEdgeBackMargin: CGFloat = 24
 
@@ -559,10 +663,6 @@ private struct ZoomCanvas: UIViewRepresentable {
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
             guard let scroll = gestureRecognizer.view as? UIScrollView else { return true }
             let xInViewport = touch.location(in: scroll).x - scroll.bounds.minX
-            if swipeGestures.contains(where: { $0 === gestureRecognizer }) {
-                guard scroll.zoomScale <= 1.01 else { return false }
-                return xInViewport >= leftEdgeBackMargin
-            }
             if gestureRecognizer === singleTap, canvas.canTurn, xInViewport < leftEdgeBackMargin {
                 return false
             }
@@ -576,8 +676,7 @@ private struct ZoomCanvas: UIViewRepresentable {
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                                shouldRequireFailureOf otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-            if (gestureRecognizer === singleTap || swipeGestures.contains(where: { $0 === gestureRecognizer })),
-               otherGestureRecognizer is UIScreenEdgePanGestureRecognizer {
+            if gestureRecognizer === singleTap, otherGestureRecognizer is UIScreenEdgePanGestureRecognizer {
                 return true
             }
             return false
@@ -616,12 +715,6 @@ private struct ZoomCanvas: UIViewRepresentable {
             let height = scroll.bounds.height / 2.5
             scroll.zoom(to: CGRect(x: point.x - width / 2, y: point.y - height / 2, width: width, height: height),
                         animated: true)
-        }
-
-        @objc func swipe(_ gesture: UISwipeGestureRecognizer) {
-            guard let scroll = gesture.view as? UIScrollView, scroll.zoomScale <= 1.01 else { return }
-            let forward = gesture.direction == (canvas.rightToLeft ? .right : .left)
-            canvas.move(forward ? 1 : -1)
         }
     }
 }

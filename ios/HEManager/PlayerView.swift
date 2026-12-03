@@ -720,7 +720,9 @@ private struct VideoPlayerDeck: View {
 
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
+            // Transparent: the immersive stage paints the black backdrop and fades it while the
+            // video is pulled down, so only the picture itself travels with the finger.
+            Color.clear
 
             VideoSurface(
                 player: playback.player,
@@ -1247,7 +1249,7 @@ private struct VideoSurface: UIViewRepresentable {
 
     func makeUIView(context: Context) -> PlayerLayerView {
         let view = PlayerLayerView()
-        view.backgroundColor = .black
+        view.backgroundColor = .clear
         view.playerLayer.videoGravity = .resizeAspect
         view.playerLayer.player = player
 

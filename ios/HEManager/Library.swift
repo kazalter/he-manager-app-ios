@@ -20,10 +20,11 @@ final class Shelf: ObservableObject {
     // Chain writes per work so an older position cannot finish after a newer one.
     private var positions: [Int: Task<Void, Never>] = [:]
     private var generations: [Int: UUID] = [:]
+    private var coverLoads: [String: Task<UIImage, Error>] = [:]
 
     init(api: API) {
         self.api = api
-        covers.totalCostLimit = 48 * 1024 * 1024
+        covers.totalCostLimit = 128 * 1024 * 1024
     }
 
     func openLibrary(with filter: Filter) {
@@ -34,6 +35,8 @@ final class Shelf: ObservableObject {
 
     func resetCaches() {
         covers.removeAllObjects()
+        for load in coverLoads.values { load.cancel() }
+        coverLoads.removeAll()
         for task in positions.values { task.cancel() }
         positions.removeAll()
         generations.removeAll()
@@ -73,26 +76,68 @@ final class Shelf: ObservableObject {
     func cover(_ name: String) async throws -> UIImage {
         let key = name as NSString
         if let image = covers.object(forKey: key) { return image }
-        let data = try await api.data("mobile/thumbnails/" + (name as NSString).lastPathComponent).0
-        let image = try await decodedImage(data, maxPixels: 580)
+        // Several cells can ask for the same cover at once (spotlight and grid); share one download.
+        if let pending = coverLoads[name] { return try await pending.value }
+        let api = api
+        let load = Task {
+            let data = try await api.data("mobile/thumbnails/" + (name as NSString).lastPathComponent).0
+            return try await decodedImage(data, maxPixels: 580)
+        }
+        coverLoads[name] = load
+        defer { coverLoads[name] = nil }
+        let image = try await load.value
         covers.setObject(image, forKey: key, cost: Int(image.size.width * image.size.height) * 4)
         return image
     }
 }
 
-func decodedImage(_ data: Data, maxPixels: Int) async throws -> UIImage {
+/// Decodes off the main thread into a ready-to-draw bitmap.
+/// `minWidth` keeps very tall pages (webtoon strips) sharp: the long-side limit grows until the
+/// width reaches `minWidth` pixels, within a total pixel budget.
+func decodedImage(_ data: Data, maxPixels: Int, minWidth: Int? = nil) async throws -> UIImage {
     try Task.checkCancellation()
+    guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
+        throw ServerError("无法显示这张图片。")
+    }
+    var limit = maxPixels
+    if let minWidth,
+       let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+       var width = properties[kCGImagePropertyPixelWidth] as? Int,
+       var height = properties[kCGImagePropertyPixelHeight] as? Int,
+       width > 0, height > 0 {
+        if let orientation = properties[kCGImagePropertyOrientation] as? Int, orientation >= 5 {
+            swap(&width, &height)
+        }
+        if height > width, height > maxPixels {
+            let budget = 8_000_000.0
+            let aspect = Double(height) / Double(width)
+            let wantedWidth = min(Double(width), Double(minWidth), (budget / aspect).squareRoot())
+            limit = max(maxPixels, min(height, Int((wantedWidth * aspect).rounded(.up))))
+        }
+    }
     let options: [CFString: Any] = [
         kCGImageSourceCreateThumbnailFromImageAlways: true,
         kCGImageSourceCreateThumbnailWithTransform: true,
         kCGImageSourceShouldCacheImmediately: true,
-        kCGImageSourceThumbnailMaxPixelSize: maxPixels
+        kCGImageSourceThumbnailMaxPixelSize: limit
     ]
-    guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-          let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+    guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
         throw ServerError("无法显示这张图片。")
     }
     return UIImage(cgImage: image)
+}
+
+private struct ShelfStoreKey: EnvironmentKey {
+    static let defaultValue: Shelf? = nil
+}
+
+extension EnvironmentValues {
+    /// The current shelf without subscribing to its published changes. Views that only need the API
+    /// or the image caches read this, so typing in search or switching tabs does not redraw them.
+    var shelfStore: Shelf? {
+        get { self[ShelfStoreKey.self] }
+        set { self[ShelfStoreKey.self] = newValue }
+    }
 }
 
 struct LibraryRoot: View {
@@ -122,6 +167,7 @@ struct LibraryRoot: View {
                 .tag(AppTab.more)
         }
         .environmentObject(shelf)
+        .environment(\.shelfStore, shelf)
         .environmentObject(downloads)
         .onChange(of: downloads.libraryRevision) { _, _ in shelf.revision += 1 }
         .onChange(of: connection.session?.id) { _, newID in
@@ -139,8 +185,17 @@ struct LibraryRoot: View {
 struct Cover: View {
     let name: String?
     let kind: MediaKind?
-    @EnvironmentObject private var shelf: Shelf
-    @State private var image: UIImage?
+    @Environment(\.shelfStore) private var shelf
+    @State private var loaded: (name: String, image: UIImage)?
+
+    /// Reads the memory cache synchronously, so a cell scrolled back into view
+    /// shows its cover on the first frame instead of flashing the placeholder.
+    private var image: UIImage? {
+        guard let name else { return nil }
+        if let loaded, loaded.name == name { return loaded.image }
+        return shelf?.covers.object(forKey: name as NSString)
+    }
+
     var body: some View {
         ZStack {
             LinearGradient(colors: [(kind?.ink ?? .heAccent).opacity(0.64), kind?.ink ?? .heAccent], startPoint: .topLeading, endPoint: .bottomTrailing)
@@ -148,6 +203,7 @@ struct Cover: View {
                 GeometryReader { bounds in
                     Image(uiImage: image).resizable().scaledToFill().frame(width: bounds.size.width, height: bounds.size.height).clipped()
                 }
+                .transition(.opacity)
             } else {
                 Image(systemName: kind?.icon ?? "rectangle.stack").font(.largeTitle.weight(.light)).foregroundStyle(.white.opacity(0.86))
             }
@@ -157,10 +213,9 @@ struct Cover: View {
         .allowsHitTesting(false)
         .accessibilityHidden(true)
         .task(id: name) {
-            image = nil
-            guard let name else { return }
-            let result = try? await shelf.cover(name)
-            if !Task.isCancelled { image = result }
+            guard let name, let shelf, image == nil else { return }
+            guard let result = try? await shelf.cover(name), !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.18)) { loaded = (name, result) }
         }
     }
 }

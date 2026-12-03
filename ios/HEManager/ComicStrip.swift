@@ -75,7 +75,7 @@ final class StripScroll: UIScrollView, UIScrollViewDelegate, UIGestureRecognizer
         bouncesZoom = false
         showsHorizontalScrollIndicator = false
         contentInsetAdjustmentBehavior = .never
-        cache.totalCostLimit = 48 * 1024 * 1024
+        cache.totalCostLimit = 96 * 1024 * 1024
         cache.countLimit = 18
         addSubview(paper)
         accessibilityIdentifier = "comicStrip"
@@ -166,8 +166,9 @@ final class StripScroll: UIScrollView, UIScrollViewDelegate, UIGestureRecognizer
         let focus = anchor.page
         let first = page(at: visible.minY)
         let last = page(at: visible.maxY)
-        let loadRange = max(0, first - 1)...min(ratios.count - 1, last + 1)
-        let keepRange = max(0, first - 2)...min(ratios.count - 1, last + 2)
+        // Look further ahead in the reading direction than behind, so pages are ready before they scroll in.
+        let loadRange = max(0, first - 1)...min(ratios.count - 1, last + 2)
+        let keepRange = max(0, first - 2)...min(ratios.count - 1, last + 3)
         if !animatingZoom {
             for n in Array(tiles.keys) where !keepRange.contains(n) {
                 loads.removeValue(forKey: n)?.cancel()
@@ -220,7 +221,7 @@ final class StripScroll: UIScrollView, UIScrollViewDelegate, UIGestureRecognizer
         loads[n] = Task { [weak self, weak tile, mediaID] in
             do {
                 let data = try await api.data("mobile/manga/\(mediaID)/page/\(n)").0
-                let image = try await decodedImage(data, maxPixels: 2800)
+                let image = try await decodedImage(data, maxPixels: 2800, minWidth: 1600)
                 try Task.checkCancellation()
                 guard let self, let tile, self.tiles[n] === tile else { return }
                 self.loads[n] = nil

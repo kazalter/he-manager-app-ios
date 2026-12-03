@@ -155,6 +155,9 @@ struct MediaDetail: View {
                     Task { await refreshAfterViewer() }
                 }) { launch in
                     MediaStage(first: record.media, neighbors: neighbors, initialPage: launch.startPage) { viewerLaunch = nil }
+                        // The immersive stage draws its own black backdrop and fades it while being
+                        // dragged away, so the detail page shows through like a navigation pop.
+                        .presentationBackground(record.media.kind == .audio ? AnyShapeStyle(Color(.systemBackground)) : AnyShapeStyle(Color.clear))
                 }
             } else if let message { RetryView(message: message) { retry += 1 } }
             else { ProgressView() }
@@ -194,7 +197,7 @@ struct MediaDetail: View {
     private func primaryActions(_ item: Media) -> some View {
         HStack {
             Button {
-                viewerLaunch = ViewerLaunch(startPage: nil)
+                openViewer(item, startPage: nil)
             } label: {
                 Label(action(item), systemImage: item.kind == .manga ? "book" : item.kind == .image ? "photo" : "play.fill")
                     .fontWeight(.semibold).frame(maxWidth: .infinity).padding(.vertical, 5)
@@ -305,7 +308,7 @@ struct MediaDetail: View {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 94), spacing: 10)], spacing: 10) {
                     ForEach(0..<total, id: \.self) { pageIndex in
                         Button {
-                            viewerLaunch = ViewerLaunch(startPage: pageIndex)
+                            openViewer(item, startPage: pageIndex)
                         } label: {
                             MangaPageThumbCell(
                                 mediaID: item.id,
@@ -400,15 +403,27 @@ struct MediaDetail: View {
         } catch { if !Task.isCancelled { message = error.localizedDescription } }
     }
 
+    /// Images, comics and video open without the system slide-up: the stage fades itself in and
+    /// leaves with the direction of the user's swipe. Audio keeps the standard sheet-style cover.
+    private func openViewer(_ item: Media, startPage: Int?) {
+        let launch = ViewerLaunch(startPage: startPage)
+        guard item.kind != .audio else {
+            viewerLaunch = launch
+            return
+        }
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { viewerLaunch = launch }
+    }
+
     @MainActor private func refreshAfterViewer() async {
         // Refresh silently without toggling `saving`, avoiding button disable flicker on dismiss.
+        // New rows (last position, last opened) ease in instead of pushing the page in one frame.
         do {
             let updated = try await shelf.fetchMedia(id)
             try Task.checkCancellation()
             if !saving {
-                var transaction = Transaction()
-                transaction.disablesAnimations = true
-                withTransaction(transaction) {
+                withAnimation(.easeInOut(duration: 0.25)) {
                     record?.media = updated
                 }
                 shelf.revision += 1
@@ -581,8 +596,11 @@ private struct MangaPageThumbCell: View {
     let mediaID: Int
     let pageIndex: Int
     let isCurrent: Bool
-    @EnvironmentObject private var shelf: Shelf
-    @State private var image: UIImage?
+    @Environment(\.shelfStore) private var shelf
+    @State private var loaded: UIImage?
+
+    private var cacheKey: NSString { "manga-page-thumb/\(mediaID)/\(pageIndex)" as NSString }
+    private var image: UIImage? { loaded ?? shelf?.covers.object(forKey: cacheKey) }
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
@@ -617,11 +635,8 @@ private struct MangaPageThumbCell: View {
         )
         .contentShape(RoundedRectangle(cornerRadius: 8))
         .task(id: "\(mediaID)/\(pageIndex)") {
-            let key = "manga-page-thumb/\(mediaID)/\(pageIndex)" as NSString
-            if let cached = shelf.covers.object(forKey: key) {
-                image = cached
-                return
-            }
+            guard let shelf, image == nil else { return }
+            let key = cacheKey
             guard let bytes = try? await shelf.api.data(
                 "mobile/manga/\(mediaID)/page/\(pageIndex)",
                 query: [.init(name: "thumbnail", value: "true")]
@@ -629,8 +644,54 @@ private struct MangaPageThumbCell: View {
                   let decoded = try? await decodedImage(bytes, maxPixels: 320),
                   !Task.isCancelled else { return }
             shelf.covers.setObject(decoded, forKey: key, cost: Int(decoded.size.width * decoded.size.height) * 4)
-            image = decoded
+            loaded = decoded
         }
+    }
+}
+
+/// Drag and presence state of the immersive stage. It lives outside `MediaStage`'s own state so a drag
+/// only redraws the two small views that read it, never the reader or player underneath.
+@MainActor
+private final class StageMotion: ObservableObject {
+    enum Drag { case none, edge, pull }
+
+    @Published var offset: CGSize = .zero
+    @Published var presence: CGFloat = 0
+    var drag = Drag.none
+    var pullOrigin = CGSize.zero
+    var size = CGSize.zero
+    var dismissing = false
+
+    /// 0 while the stage covers the screen, 1 once it has been dragged fully away.
+    var progress: CGFloat {
+        let value: CGFloat
+        switch drag {
+        case .pull: value = size.height > 0 ? offset.height / (size.height * 0.55) : 0
+        case .edge, .none: value = size.width > 0 ? offset.width / size.width : 0
+        }
+        return min(1, max(0, value))
+    }
+}
+
+private struct StageMotionEffect: ViewModifier {
+    @ObservedObject var motion: StageMotion
+
+    func body(content: Content) -> some View {
+        let pull = motion.drag == .pull ? motion.progress : 0
+        content
+            .scaleEffect((0.96 + 0.04 * motion.presence) * (1 - 0.14 * pull))
+            .offset(motion.offset)
+            .opacity(Double(motion.presence))
+    }
+}
+
+private struct StageBackdrop: View {
+    @ObservedObject var motion: StageMotion
+
+    var body: some View {
+        Color.black
+            .opacity(Double(motion.presence * (1 - motion.progress)))
+            .ignoresSafeArea()
     }
 }
 
@@ -639,11 +700,10 @@ private struct MediaStage: View {
     let initialPage: Int?
     let close: () -> Void
     @ObservedObject private var orientation = OrientationLock.shared
+    @StateObject private var motion = StageMotion()
     @State private var index: Int
     @State private var chromeVisible = false
     @State private var imageZoomed = false
-    @State private var dismissDragY: CGFloat = 0
-    @State private var edgeDragX: CGFloat = 0
 
     init(first: Media, neighbors: [Media], initialPage: Int? = nil, close: @escaping () -> Void) {
         let candidates = neighbors.filter { $0.mediaType == first.mediaType }
@@ -682,39 +742,39 @@ private struct MediaStage: View {
             } else {
                 GeometryReader { proxy in
                     ZStack {
-                        Color.black
-                            .opacity(max(0.35, 1.0 - Double(max(dismissDragY, edgeDragX)) / 520.0))
-                            .ignoresSafeArea()
+                        StageBackdrop(motion: motion)
                         immersiveContent(safeInsets: proxy.safeAreaInsets)
-                            .offset(x: edgeDragX, y: dismissDragY)
-                            .scaleEffect(max(0.90, 1.0 - max(dismissDragY, edgeDragX) / 2200.0))
+                            .modifier(StageMotionEffect(motion: motion))
                             .overlay(alignment: .leading) {
-                                EdgeBackSwipeZone(
-                                    onDrag: { dx in edgeDragX = dx },
-                                    onCommit: handleEdgeBack,
-                                    onCancel: { withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) { edgeDragX = 0 } }
-                                )
-                                .frame(width: 24)
-                                .padding(.vertical, 92)
+                                EdgeBackSwipeZone(onDrag: edgeDragChanged, onEnd: edgeDragEnded)
+                                    .frame(width: 24)
+                                    .padding(.vertical, 92)
                             }
-                            .simultaneousGesture(pullDownGesture)
+                            .simultaneousGesture(pullDownGesture, including: canPullDownToDismiss ? .all : .subviews)
                     }
                     .frame(width: proxy.size.width, height: proxy.size.height)
+                    .onAppear { motion.size = proxy.size }
+                    .onChange(of: proxy.size) { _, size in motion.size = size }
                 }
-                .background(Color.black.ignoresSafeArea())
                 .statusBarHidden(!chromeVisible)
                 .persistentSystemOverlays(chromeVisible ? .automatic : .hidden)
                 .tint(.white)
                 .onAppear {
                     chromeVisible = false
                     if current.kind == .video { orientation.enterVideoPortrait() }
+                    if motion.presence < 1 {
+                        withAnimation(.easeOut(duration: 0.22)) { motion.presence = 1 }
+                    }
                 }
                 .onDisappear {
                     if current.kind == .video { orientation.restoreDefault() }
                 }
                 .onChange(of: index) { _, _ in
                     imageZoomed = false
-                    dismissDragY = 0
+                    if !motion.dismissing {
+                        motion.offset = .zero
+                        motion.drag = .none
+                    }
                 }
             }
         }
@@ -725,40 +785,37 @@ private struct MediaStage: View {
         switch current.kind {
         case .video:
             TabView(selection: $index) {
+                // Same view structure for every page; the pager only builds the ones near the screen.
                 ForEach(Array(lineup.enumerated()), id: \.element.id) { idx, entry in
                     Group {
-                        if abs(idx - index) <= 1 {
-                            PlayerView(
-                                media: entry,
-                                isActive: idx == index,
-                                positionText: lineup.count > 1 ? "\(idx + 1) / \(lineup.count)" : nil,
-                                onClose: dismissStage,
-                                onChromeChange: { visible in
-                                    if idx == index { chromeVisible = visible }
-                                },
-                                onVideoEnded: { order in
-                                    guard idx == index, lineup.count > 1 else { return }
-                                    switch order {
-                                    case .loopOne:
-                                        break
-                                    case .sequential:
+                        PlayerView(
+                            media: entry,
+                            isActive: idx == index,
+                            positionText: lineup.count > 1 ? "\(idx + 1) / \(lineup.count)" : nil,
+                            onClose: dismissStage,
+                            onChromeChange: { visible in
+                                if idx == index { chromeVisible = visible }
+                            },
+                            onVideoEnded: { order in
+                                guard idx == index, lineup.count > 1 else { return }
+                                switch order {
+                                case .loopOne:
+                                    break
+                                case .sequential:
+                                    withAnimation(.easeInOut(duration: 0.25)) {
+                                        index = (index + 1) % lineup.count
+                                    }
+                                case .shuffle:
+                                    let others = lineup.indices.filter { $0 != index }
+                                    if let nextIndex = others.randomElement() {
                                         withAnimation(.easeInOut(duration: 0.25)) {
-                                            index = (index + 1) % lineup.count
-                                        }
-                                    case .shuffle:
-                                        let others = lineup.indices.filter { $0 != index }
-                                        if let nextIndex = others.randomElement() {
-                                            withAnimation(.easeInOut(duration: 0.25)) {
-                                                index = nextIndex
-                                            }
+                                            index = nextIndex
                                         }
                                     }
                                 }
-                            )
-                            .safeAreaPadding(safeInsets)
-                        } else {
-                            Color.black
-                        }
+                            }
+                        )
+                        .safeAreaPadding(safeInsets)
                     }
                     .tag(idx)
                 }
@@ -770,22 +827,18 @@ private struct MediaStage: View {
             TabView(selection: $index) {
                 ForEach(Array(lineup.enumerated()), id: \.element.id) { idx, entry in
                     Group {
-                        if abs(idx - index) <= 1 {
-                            ReaderView(
-                                media: entry,
-                                positionText: lineup.count > 1 ? "\(idx + 1) / \(lineup.count)" : nil,
-                                onClose: dismissStage,
-                                onChromeChange: { visible in
-                                    if idx == index { chromeVisible = visible }
-                                },
-                                onZoomChange: { zoomed in
-                                    if idx == index { imageZoomed = zoomed }
-                                }
-                            )
-                            .safeAreaPadding(safeInsets)
-                        } else {
-                            Color.black
-                        }
+                        ReaderView(
+                            media: entry,
+                            positionText: lineup.count > 1 ? "\(idx + 1) / \(lineup.count)" : nil,
+                            onClose: dismissStage,
+                            onChromeChange: { visible in
+                                if idx == index { chromeVisible = visible }
+                            },
+                            onZoomChange: { zoomed in
+                                if idx == index { imageZoomed = zoomed }
+                            }
+                        )
+                        .safeAreaPadding(safeInsets)
                     }
                     .tag(idx)
                 }
@@ -820,46 +873,107 @@ private struct MediaStage: View {
         }
     }
 
+
     private var pullDownGesture: some Gesture {
         DragGesture(minimumDistance: 24)
             .onChanged { value in
-                guard canPullDownToDismiss,
-                      edgeDragX == 0,
-                      value.translation.height > 18,
-                      value.translation.height > abs(value.translation.width) * 1.6 else { return }
-                dismissDragY = value.translation.height
+                guard !motion.dismissing else { return }
+                if motion.drag == .none {
+                    guard canPullDownToDismiss,
+                          value.translation.height > 18,
+                          value.translation.height > abs(value.translation.width) * 1.6 else { return }
+                    motion.drag = .pull
+                    // Start from where the gesture was recognized so the picture does not jump.
+                    motion.pullOrigin = value.translation
+                }
+                guard motion.drag == .pull else { return }
+                motion.offset = CGSize(width: value.translation.width - motion.pullOrigin.width,
+                                       height: max(0, value.translation.height - motion.pullOrigin.height))
             }
             .onEnded { value in
-                guard dismissDragY > 0 else { return }
-                if value.translation.height > 110 || value.predictedEndTranslation.height > 200 {
-                    dismissStage()
+                guard motion.drag == .pull, !motion.dismissing else { return }
+                let travelled = value.translation.height - motion.pullOrigin.height
+                let predicted = value.predictedEndTranslation.height - motion.pullOrigin.height
+                if travelled > 110 || (predicted > 220 && value.velocity.height > 0) {
+                    exit(towards: .bottom, velocity: value.velocity.height)
                 } else {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) { dismissDragY = 0 }
+                    settle()
                 }
             }
     }
 
-    private func handleEdgeBack() {
-        edgeDragX = 0
-        if current.kind == .video && orientation.isLandscape {
-            orientation.exitLandscapeToPortrait()
+    private func edgeDragChanged(_ dx: CGFloat) {
+        guard !motion.dismissing, motion.drag != .pull else { return }
+        motion.drag = .edge
+        motion.offset = CGSize(width: dx, height: 0)
+    }
+
+    private func edgeDragEnded(_ dx: CGFloat, _ velocity: CGFloat) {
+        guard !motion.dismissing, motion.drag == .edge else { return }
+        let width = max(motion.size.width, 1)
+        if velocity > 500 || (dx > width * 0.3 && velocity > -300) {
+            if current.kind == .video && orientation.isLandscape {
+                settle()
+                orientation.exitLandscapeToPortrait()
+            } else {
+                exit(towards: .trailing, velocity: velocity)
+            }
         } else {
-            dismissStage()
+            settle()
+        }
+    }
+
+    private func settle() {
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+            motion.offset = .zero
+        } completion: {
+            if !motion.dismissing, motion.offset == .zero { motion.drag = .none }
+        }
+    }
+
+    /// Carries the stage off screen in the direction it was moving, then removes the cover without
+    /// the system slide-down, so a back swipe ends where the finger was heading.
+    private func exit(towards edge: Edge, velocity: CGFloat = 0) {
+        guard !motion.dismissing else { return }
+        motion.dismissing = true
+        orientation.restoreDefault()
+        let size = motion.size
+        var target = motion.offset
+        let remaining: CGFloat
+        if edge == .bottom {
+            motion.drag = .pull
+            target.height = size.height
+            remaining = size.height - motion.offset.height
+        } else {
+            motion.drag = .edge
+            target = CGSize(width: size.width, height: 0)
+            remaining = size.width - motion.offset.width
+        }
+        let duration = min(0.28, max(0.14, Double(max(0, remaining) / max(velocity, 1200))))
+        withAnimation(.easeOut(duration: duration)) {
+            motion.offset = target
+        } completion: {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { close() }
         }
     }
 
     private func dismissStage() {
-        orientation.restoreDefault()
-        close()
+        if current.kind == .audio || motion.size == .zero {
+            orientation.restoreDefault()
+            close()
+        } else {
+            exit(towards: .trailing)
+        }
     }
 }
 
 private struct EdgeBackSwipeZone: UIViewRepresentable {
     let onDrag: (CGFloat) -> Void
-    let onCommit: () -> Void
-    let onCancel: () -> Void
+    let onEnd: (_ distance: CGFloat, _ velocity: CGFloat) -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(onDrag: onDrag, onCommit: onCommit, onCancel: onCancel) }
+    func makeCoordinator() -> Coordinator { Coordinator(onDrag: onDrag, onEnd: onEnd) }
 
     func makeUIView(context: Context) -> UIView {
         let view = UIView()
@@ -872,38 +986,38 @@ private struct EdgeBackSwipeZone: UIViewRepresentable {
 
     func updateUIView(_ uiView: UIView, context: Context) {
         context.coordinator.onDrag = onDrag
-        context.coordinator.onCommit = onCommit
-        context.coordinator.onCancel = onCancel
+        context.coordinator.onEnd = onEnd
     }
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var onDrag: (CGFloat) -> Void
-        var onCommit: () -> Void
-        var onCancel: () -> Void
+        var onEnd: (CGFloat, CGFloat) -> Void
 
-        init(onDrag: @escaping (CGFloat) -> Void, onCommit: @escaping () -> Void, onCancel: @escaping () -> Void) {
+        init(onDrag: @escaping (CGFloat) -> Void, onEnd: @escaping (CGFloat, CGFloat) -> Void) {
             self.onDrag = onDrag
-            self.onCommit = onCommit
-            self.onCancel = onCancel
+            self.onEnd = onEnd
         }
 
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return true }
-            let v = pan.velocity(in: pan.view)
-            return v.x > 0 && abs(v.x) > abs(v.y) * 1.2
+            let velocity = pan.velocity(in: nil)
+            let moved = pan.translation(in: nil)
+            let x = abs(velocity.x) > 1 ? velocity.x : moved.x
+            let y = abs(velocity.x) > 1 ? velocity.y : moved.y
+            return x > 0 && x > abs(y) * 1.2
         }
 
         @objc func handlePan(_ pan: UIPanGestureRecognizer) {
-            let dx = max(0, pan.translation(in: pan.view).x)
-            let vx = pan.velocity(in: pan.view).x
+            // Window coordinates: the zone itself never moves, but measuring against the window keeps
+            // the reading stable even if a parent transform changes mid-drag.
+            let dx = max(0, pan.translation(in: nil).x)
             switch pan.state {
             case .began, .changed:
                 onDrag(dx)
             case .ended:
-                if dx > 65 || vx > 450 { onCommit() }
-                else { onCancel() }
+                onEnd(dx, pan.velocity(in: nil).x)
             default:
-                onCancel()
+                onEnd(0, 0)
             }
         }
     }
