@@ -152,6 +152,9 @@ struct Cover: View {
                 Image(systemName: kind?.icon ?? "rectangle.stack").font(.largeTitle.weight(.light)).foregroundStyle(.white.opacity(0.86))
             }
         }
+        .clipped()
+        .contentShape(Rectangle())
+        .allowsHitTesting(false)
         .accessibilityHidden(true)
         .task(id: name) {
             image = nil
@@ -292,12 +295,17 @@ struct BrowseView: View {
                         Menu {
                             Button("紧凑列表") { list = true }
                             ForEach(1...4, id: \.self) { n in Button("\(n) 列海报") { columns = n; list = false } }
-                        } label: { Image(systemName: list ? "list.bullet" : "square.grid.2x2").frame(width: 36, height: 42) }.accessibilityLabel("显示方式")
+                        } label: {
+                            Image(systemName: list ? "list.bullet" : "square.grid.2x2")
+                                .frame(width: 36, height: 42)
+                                .contentShape(Rectangle())
+                        }.accessibilityLabel("显示方式")
                         Button { filterSheet = true } label: {
                             Image(systemName: advancedCount > 0 ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
                                 .font(.title3).frame(width: 36, height: 42)
+                                .contentShape(Rectangle())
                         }.accessibilityLabel("作品筛选")
-                    }.padding(.horizontal)
+                    }.padding(.horizontal).zIndex(2)
                     if advancedCount > 0 {
                         Button("清除 \(advancedCount) 项筛选") { filter = filter.clearingAdvanced() }
                             .font(.subheadline).padding(.horizontal)

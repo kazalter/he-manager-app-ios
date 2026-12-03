@@ -53,6 +53,7 @@ final class StripScroll: UIScrollView, UIScrollViewDelegate, UIGestureRecognizer
     private var lastSize = CGSize.zero
     private var geometryDirty = false
     private var updating = false
+    private var animatingZoom = false
     private var reported = -1
     private var singleTapGesture: UITapGestureRecognizer?
     var jumpRevision = 0
@@ -96,7 +97,7 @@ final class StripScroll: UIScrollView, UIScrollViewDelegate, UIGestureRecognizer
             return
         }
         let resized = bounds.size != lastSize
-        let rebuild = resized || (geometryDirty && zoomScale == minimumZoomScale)
+        let rebuild = resized || (!animatingZoom && geometryDirty && zoomScale == minimumZoomScale)
         if rebuild { updating = true }
         super.layoutSubviews()
         if rebuild {
@@ -159,15 +160,32 @@ final class StripScroll: UIScrollView, UIScrollViewDelegate, UIGestureRecognizer
     private func render() {
         guard !updating, lastSize == bounds.size, edges.count > 1, let api else { return }
         let visible = convert(bounds, to: paper)
-        trackAnchor(in: visible)
+        if !animatingZoom {
+            trackAnchor(in: visible)
+        }
         let focus = anchor.page
         let first = page(at: visible.minY)
         let last = page(at: visible.maxY)
-        let range = max(0, first - 1)...min(ratios.count - 1, last + 1)
-        for n in Array(tiles.keys) where !range.contains(n) {
-            loads.removeValue(forKey: n)?.cancel()
-            tiles.removeValue(forKey: n)?.removeFromSuperview()
+        let loadRange = max(0, first - 1)...min(ratios.count - 1, last + 1)
+        let keepRange = max(0, first - 2)...min(ratios.count - 1, last + 2)
+        if !animatingZoom {
+            for n in Array(tiles.keys) where !keepRange.contains(n) {
+                loads.removeValue(forKey: n)?.cancel()
+                tiles.removeValue(forKey: n)?.removeFromSuperview()
+            }
         }
+        ensureTiles(in: loadRange, focus: focus, visible: visible, api: api)
+        if !animatingZoom, focus != reported {
+            reported = focus
+            // updateUIView can jump here, so publish after SwiftUI finishes its update.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.reported == focus else { return }
+                self.onPage?(focus)
+            }
+        }
+    }
+
+    private func ensureTiles(in range: ClosedRange<Int>, focus: Int, visible: CGRect, api: API) {
         for n in range.sorted(by: { abs($0 - focus) < abs($1 - focus) }) {
             let tile: Tile
             if let existing = tiles[n] {
@@ -194,14 +212,6 @@ final class StripScroll: UIScrollView, UIScrollViewDelegate, UIGestureRecognizer
                 }
             }
             tile.placeStatus(in: visible.offsetBy(dx: -tile.frame.minX, dy: -tile.frame.minY))
-        }
-        if focus != reported {
-            reported = focus
-            // updateUIView can jump here, so publish after SwiftUI finishes its update.
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.reported == focus else { return }
-                self.onPage?(focus)
-            }
         }
     }
 
@@ -245,8 +255,15 @@ final class StripScroll: UIScrollView, UIScrollViewDelegate, UIGestureRecognizer
     func scrollViewDidScroll(_ scrollView: UIScrollView) { render() }
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
-        if !updating, zoomScale == minimumZoomScale, geometryDirty { setNeedsLayout() }
+        if !updating, !animatingZoom, zoomScale == minimumZoomScale, geometryDirty { setNeedsLayout() }
         render()
+    }
+
+    func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
+        if !animatingZoom {
+            if scale == minimumZoomScale, geometryDirty { setNeedsLayout() }
+            render()
+        }
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
@@ -271,15 +288,45 @@ final class StripScroll: UIScrollView, UIScrollViewDelegate, UIGestureRecognizer
     }
 
     @objc private func toggleZoom(_ gesture: UITapGestureRecognizer) {
-        if zoomScale > 1 {
-            setZoomScale(1, animated: true)
+        guard !animatingZoom else { return }
+        if zoomScale > 1.01 {
+            // Pre-populate tiles that will become visible at 1x so zooming out never flashes black.
+            if edges.count > 1, let api {
+                let currentVisible = convert(bounds, to: paper)
+                let centerY = currentVisible.midY
+                let targetMinY = max(0, centerY - bounds.height / 2)
+                let targetMaxY = min(edges[edges.count - 1], centerY + bounds.height / 2)
+                let first = page(at: targetMinY)
+                let last = page(at: targetMaxY)
+                let targetRange = max(0, first - 1)...min(ratios.count - 1, last + 1)
+                let targetRect = CGRect(x: 0, y: targetMinY, width: lastSize.width, height: bounds.height)
+                ensureTiles(in: targetRange, focus: anchor.page, visible: targetRect, api: api)
+            }
+            let currentCenterY = convert(bounds, to: paper).midY
+            let targetY = max(0, min(currentCenterY - bounds.height / 2, max(0, paper.bounds.height - bounds.height)))
+            animatingZoom = true
+            UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseInOut, .allowUserInteraction]) {
+                self.zoomScale = 1
+                self.contentOffset = CGPoint(x: 0, y: targetY)
+            } completion: { [weak self] _ in
+                guard let self else { return }
+                self.animatingZoom = false
+                if self.geometryDirty { self.setNeedsLayout() }
+                self.render()
+            }
             return
         }
         let point = gesture.location(in: paper)
         let width = bounds.width / 2
         let height = bounds.height / 2
-        zoom(to: CGRect(x: point.x - width / 2, y: point.y - height / 2, width: width, height: height),
-             animated: true)
+        animatingZoom = true
+        UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseInOut, .allowUserInteraction]) {
+            self.zoom(to: CGRect(x: point.x - width / 2, y: point.y - height / 2, width: width, height: height), animated: false)
+        } completion: { [weak self] _ in
+            guard let self else { return }
+            self.animatingZoom = false
+            self.render()
+        }
     }
 
     private final class Tile: UIView {

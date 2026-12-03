@@ -7,6 +7,7 @@ private struct Pages: Decodable {
 
 struct ReaderView: View {
     let media: Media
+    var initialPage: Int? = nil
     var positionText: String? = nil
     var onClose: (() -> Void)? = nil
     var onChromeChange: ((Bool) -> Void)? = nil
@@ -21,6 +22,9 @@ struct ReaderView: View {
     @State private var jumpRevision = 0
     @State private var count: Int?
     @State private var page = 0
+    @State private var scrubbingPage: Double?
+    @State private var showingPageInput = false
+    @State private var pageInputText = ""
     @State private var displayed: (page: Int, image: UIImage)?
     @State private var bookProblem: String?
     @State private var pageProblem: (page: Int, message: String)?
@@ -112,6 +116,18 @@ struct ReaderView: View {
             images.cancelLoads()
             onZoomChange?(false)
         }
+        .alert("跳转到指定页码", isPresented: $showingPageInput) {
+            TextField("1–\(count ?? 1)", text: $pageInputText)
+                .keyboardType(.numberPad)
+            Button("取消", role: .cancel) {}
+            Button("跳转") {
+                if let count, let typed = Int(pageInputText.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                    go(min(max(0, typed - 1), count - 1))
+                }
+            }
+        } message: {
+            Text("请输入 1 到 \(count ?? 1) 之间的页码。")
+        }
     }
 
     private var topOverlay: some View {
@@ -186,37 +202,65 @@ struct ReaderView: View {
     }
 
     private func bottomOverlay(count: Int) -> some View {
-        HStack(spacing: 12) {
-            pageButton(step: rightToLeft && !stripActive ? 1 : -1, icon: "chevron.left", count: count)
-            Menu {
-                if count <= 50 {
-                    ForEach(0..<count, id: \.self) { n in
-                        Button("第 \(n + 1) 页") { go(n) }
-                    }
-                } else {
-                    ForEach(Array(stride(from: 0, to: count, by: 50)), id: \.self) { start in
-                        Menu("\(start + 1)–\(min(start + 50, count))") {
-                            ForEach(start..<min(start + 50, count), id: \.self) { n in
-                                Button("第 \(n + 1) 页") { go(n) }
-                            }
+        let activePage = scrubbingPage.map { Int($0.rounded()) } ?? page
+        return VStack(spacing: 4) {
+            HStack(spacing: 8) {
+                pageButton(step: rightToLeft && !stripActive ? 1 : -1, icon: "chevron.left", count: count)
+                if count > 1 {
+                    Slider(
+                        value: Binding(
+                            get: { Double(min(max(0, activePage), count - 1)) },
+                            set: { scrubbingPage = $0 }
+                        ),
+                        in: 0...Double(count - 1),
+                        step: 1
+                    ) { editing in
+                        if !editing, let target = scrubbingPage {
+                            scrubbingPage = nil
+                            go(min(max(0, Int(target.rounded())), count - 1))
                         }
                     }
+                    .tint(.white)
+                    .environment(\.layoutDirection, rightToLeft && !stripActive ? .rightToLeft : .leftToRight)
+                    .accessibilityIdentifier("reader-page-slider")
+                    .accessibilityLabel("页码进度")
+                } else {
+                    Spacer(minLength: 0)
                 }
-            } label: {
-                Text("\(page + 1) / \(count)")
-                    .font(.subheadline.weight(.semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(.white)
-                    .frame(minWidth: 76, minHeight: 44)
-                    .contentShape(Rectangle())
+                pageButton(step: rightToLeft && !stripActive ? -1 : 1, icon: "chevron.right", count: count)
             }
+            Button {
+                pageInputText = "\(activePage + 1)"
+                showingPageInput = true
+            } label: {
+                HStack(spacing: 5) {
+                    Text("\(activePage + 1) / \(count)")
+                        .font(.subheadline.weight(.semibold))
+                        .monospacedDigit()
+                    Image(systemName: "pencil")
+                        .font(.caption2.weight(.semibold))
+                        .opacity(0.75)
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("reader-page-input")
             .accessibilityLabel("选择页码")
-            pageButton(step: rightToLeft && !stripActive ? -1 : 1, icon: "chevron.right", count: count)
+            .accessibilityHint("点击输入页码跳转")
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 2)
-        .background(frostedCapsule)
-        .padding(.horizontal, 20)
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
+        .padding(.bottom, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(.ultraThinMaterial)
+                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.black.opacity(0.36)))
+                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
+        )
+        .padding(.horizontal, 16)
         .padding(.bottom, 12)
     }
 
@@ -264,7 +308,8 @@ struct ReaderView: View {
             let n = info?.totalPages ?? 1
             guard n > 0 else { throw ServerError("这部作品没有可读取的页面。") }
             dimensions = info?.pageDimensions?.count == n ? (info?.pageDimensions ?? []) : Array(repeating: nil, count: n)
-            page = min(max(0, current.progress), n - 1)
+            let target = initialPage ?? current.progress
+            page = min(max(0, target), n - 1)
             jump = page
             count = n
         } catch {

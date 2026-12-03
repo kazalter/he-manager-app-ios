@@ -81,9 +81,10 @@ struct GalleryTile: View {
                         }.padding(8).foregroundStyle(.white)
                             .background(LinearGradient(colors: [.clear, .black.opacity(0.68)], startPoint: .top, endPoint: .bottom))
                     }.clipShape(RoundedRectangle(cornerRadius: 10))
+                    .contentShape(RoundedRectangle(cornerRadius: 10))
                 Text(item.title).font(.subheadline.weight(.semibold)).lineLimit(2)
                 if let artist = item.artist, !artist.isEmpty { Text(artist).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
-            }.frame(maxWidth: .infinity, alignment: .topLeading)
+            }.frame(maxWidth: .infinity, alignment: .topLeading).contentShape(Rectangle())
         }
     }
 }

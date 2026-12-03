@@ -3,6 +3,34 @@ import Combine
 import MediaPlayer
 import SwiftUI
 
+enum VideoPlaybackOrder: String, CaseIterable {
+    case sequential, loopOne, shuffle
+
+    var label: String {
+        switch self {
+        case .sequential: "顺序连播"
+        case .loopOne: "单集循环"
+        case .shuffle: "随机连播"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .sequential: "repeat"
+        case .loopOne: "repeat.1"
+        case .shuffle: "shuffle"
+        }
+    }
+
+    var next: Self {
+        switch self {
+        case .sequential: .loopOne
+        case .loopOne: .shuffle
+        case .shuffle: .sequential
+        }
+    }
+}
+
 private struct AudioTrack: Decodable {
     let title: String
     let duration: Double?
@@ -579,6 +607,7 @@ struct PlayerView: View {
     var positionText: String? = nil
     var onClose: (() -> Void)? = nil
     var onChromeChange: ((Bool) -> Void)? = nil
+    var onVideoEnded: ((VideoPlaybackOrder) -> Void)? = nil
 
     @EnvironmentObject private var shelf: Shelf
     @Environment(\.scenePhase) private var phase
@@ -590,13 +619,15 @@ struct PlayerView: View {
         isActive: Bool = true,
         positionText: String? = nil,
         onClose: (() -> Void)? = nil,
-        onChromeChange: ((Bool) -> Void)? = nil
+        onChromeChange: ((Bool) -> Void)? = nil,
+        onVideoEnded: ((VideoPlaybackOrder) -> Void)? = nil
     ) {
         self.media = media
         self.isActive = isActive
         self.positionText = positionText
         self.onClose = onClose
         self.onChromeChange = onChromeChange
+        self.onVideoEnded = onVideoEnded
     }
 
     var body: some View {
@@ -626,7 +657,8 @@ struct PlayerView: View {
                     isActive: isActive,
                     positionText: positionText,
                     onClose: onClose,
-                    onChromeChange: onChromeChange
+                    onChromeChange: onChromeChange,
+                    onVideoEnded: onVideoEnded
                 ) {
                     attempt += 1
                 }
@@ -664,17 +696,25 @@ private struct VideoPlayerDeck: View {
     let positionText: String?
     let onClose: (() -> Void)?
     let onChromeChange: ((Bool) -> Void)?
+    let onVideoEnded: ((VideoPlaybackOrder) -> Void)?
     let retry: () -> Void
 
     @ObservedObject private var orientation = OrientationLock.shared
     @Environment(\.dismiss) private var dismiss
     @AppStorage("videoPlaybackRate") private var rate = 1.0
+    @AppStorage("videoPlaybackOrder") private var orderRaw = VideoPlaybackOrder.sequential.rawValue
     @State private var showControls = false
     @State private var scrubbing: Double?
     @State private var isSpeedBoosting = false
     @State private var seekIndicator: SeekFeedback?
+    @State private var orderToast: String?
     @State private var autoHideTask: Task<Void, Never>?
     @State private var seekFeedbackTask: Task<Void, Never>?
+    @State private var orderToastTask: Task<Void, Never>?
+
+    private var playbackOrder: VideoPlaybackOrder {
+        VideoPlaybackOrder(rawValue: orderRaw) ?? .sequential
+    }
 
     private var effectiveChromeVisible: Bool { showControls || playback.problem != nil }
 
@@ -723,6 +763,20 @@ private struct VideoPlayerDeck: View {
                     .background(.black.opacity(0.62), in: Capsule())
                     .overlay(Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 0.5))
                     .padding(.top, 14)
+                    Spacer()
+                }
+                .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                .allowsHitTesting(false)
+            } else if let orderToast {
+                VStack {
+                    Label(orderToast, systemImage: playbackOrder.icon)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(.black.opacity(0.65), in: Capsule())
+                        .overlay(Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 0.5))
+                        .padding(.top, 14)
                     Spacer()
                 }
                 .transition(.opacity.combined(with: .scale(scale: 0.94)))
@@ -796,7 +850,13 @@ private struct VideoPlayerDeck: View {
             }
         }
         .onChange(of: playback.completed) { _, completed in
-            if completed && isActive {
+            guard completed && isActive else { return }
+            if playbackOrder == .loopOne {
+                playback.seek(to: 0)
+                playback.resume()
+            } else if let onVideoEnded {
+                onVideoEnded(playbackOrder)
+            } else {
                 withAnimation(.easeInOut(duration: 0.25)) { showControls = true }
                 cancelAutoHide()
             }
@@ -808,6 +868,8 @@ private struct VideoPlayerDeck: View {
             cancelAutoHide()
             seekFeedbackTask?.cancel()
             seekFeedbackTask = nil
+            orderToastTask?.cancel()
+            orderToastTask = nil
             endSpeedBoost()
         }
     }
@@ -881,6 +943,28 @@ private struct VideoPlayerDeck: View {
                         .foregroundStyle(.white.opacity(0.92))
 
                     Spacer()
+
+                    Button {
+                        let nextOrder = playbackOrder.next
+                        orderRaw = nextOrder.rawValue
+                        orderToastTask?.cancel()
+                        withAnimation(.easeOut(duration: 0.16)) { orderToast = nextOrder.label }
+                        orderToastTask = Task {
+                            try? await Task.sleep(for: .milliseconds(1200))
+                            guard !Task.isCancelled else { return }
+                            withAnimation(.easeIn(duration: 0.22)) { orderToast = nil }
+                        }
+                        scheduleAutoHide()
+                    } label: {
+                        Image(systemName: playbackOrder.icon)
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 36, height: 36)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("video-order-toggle")
+                    .accessibilityLabel("播放顺序")
+                    .accessibilityValue(playbackOrder.label)
 
                     Button {
                         playback.toggleMute()

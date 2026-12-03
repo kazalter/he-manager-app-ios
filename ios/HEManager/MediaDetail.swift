@@ -105,9 +105,15 @@ struct MediaDetail: View {
     @State private var message: String?
     @State private var notice: String?
     @State private var retry = 0
+    private struct ViewerLaunch: Identifiable {
+        let id = UUID()
+        let startPage: Int?
+    }
+
     @State private var editing = false
     @State private var saving = false
-    @State private var showingViewer = false
+    @State private var viewerLaunch: ViewerLaunch?
+    @State private var mangaPageCount: Int?
     @State private var discardPreview: MediaDiscardPreview?
     @State private var showingDiscard = false
 
@@ -124,6 +130,9 @@ struct MediaDetail: View {
                         if let notice { Text(notice).font(.callout).foregroundStyle(.secondary) }
                         metadata(record)
                         if !record.tags.isEmpty { tagSection(record.tags) }
+                        if record.media.kind == .manga {
+                            mangaPagesSection(record.media)
+                        }
                     }
                     .padding().frame(maxWidth: 600).frame(maxWidth: .infinity)
                 }
@@ -142,10 +151,10 @@ struct MediaDetail: View {
                 .sheet(isPresented: $showingDiscard, onDismiss: { discardPreview = nil }) {
                     if let discardPreview { discardSheet(discardPreview) }
                 }
-                .fullScreenCover(isPresented: $showingViewer, onDismiss: {
+                .fullScreenCover(item: $viewerLaunch, onDismiss: {
                     Task { await refreshAfterViewer() }
-                }) {
-                    MediaStage(first: record.media, neighbors: neighbors) { showingViewer = false }
+                }) { launch in
+                    MediaStage(first: record.media, neighbors: neighbors, initialPage: launch.startPage) { viewerLaunch = nil }
                 }
             } else if let message { RetryView(message: message) { retry += 1 } }
             else { ProgressView() }
@@ -184,10 +193,13 @@ struct MediaDetail: View {
 
     private func primaryActions(_ item: Media) -> some View {
         HStack {
-            Button { showingViewer = true } label: {
+            Button {
+                viewerLaunch = ViewerLaunch(startPage: nil)
+            } label: {
                 Label(action(item), systemImage: item.kind == .manga ? "book" : item.kind == .image ? "photo" : "play.fill")
                     .fontWeight(.semibold).frame(maxWidth: .infinity).padding(.vertical, 5)
             }.buttonStyle(.borderedProminent).disabled(item.kind == nil || saving).accessibilityIdentifier("openMedia")
+                .transaction { $0.animation = nil }
             Button { Task { await update(["favorite": !item.favorite]) } } label: {
                 Image(systemName: item.favorite ? "heart.fill" : "heart").frame(width: 32, height: 30)
             }.buttonStyle(.bordered).disabled(saving).accessibilityIdentifier("favorite")
@@ -280,6 +292,38 @@ struct MediaDetail: View {
         }.padding(16).background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 15))
     }
 
+    @ViewBuilder
+    private func mangaPagesSection(_ item: Media) -> some View {
+        let total = mangaPageCount ?? item.pageCount ?? 0
+        if total > 0 {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("页面预览").font(.headline)
+                    Spacer()
+                    Text("\(total) 页").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                }
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 94), spacing: 10)], spacing: 10) {
+                    ForEach(0..<total, id: \.self) { pageIndex in
+                        Button {
+                            viewerLaunch = ViewerLaunch(startPage: pageIndex)
+                        } label: {
+                            MangaPageThumbCell(
+                                mediaID: item.id,
+                                pageIndex: pageIndex,
+                                isCurrent: item.progress == pageIndex && item.progress > 0
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("manga-page-thumb-\(pageIndex + 1)")
+                        .accessibilityLabel("第 \(pageIndex + 1) 页")
+                    }
+                }
+            }
+            .padding(16)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 15))
+        }
+    }
+
     private func organizeMenu(_ record: MediaDetailRecord) -> some View {
         Menu {
             Button { Task { await recheck() } } label: {
@@ -343,14 +387,34 @@ struct MediaDetail: View {
             let result = try await shelf.api.get(MediaDetailRecord.self, "mobile/media/\(id)")
             try Task.checkCancellation()
             if !saving { record = result }
+            if result.media.kind == .manga {
+                if let known = result.media.pageCount, known > 0 {
+                    mangaPageCount = known
+                } else {
+                    struct PageCountReply: Decodable { let totalPages: Int }
+                    if let pages = try? await shelf.api.get(PageCountReply.self, "mobile/manga/\(id)/pages"), !Task.isCancelled {
+                        mangaPageCount = pages.totalPages
+                    }
+                }
+            }
         } catch { if !Task.isCancelled { message = error.localizedDescription } }
     }
 
     @MainActor private func refreshAfterViewer() async {
-        await perform {
-            // Wait for the reader or player’s last queued position write.
-            record?.media = try await shelf.fetchMedia(id)
-            shelf.revision += 1
+        // Refresh silently without toggling `saving`, avoiding button disable flicker on dismiss.
+        do {
+            let updated = try await shelf.fetchMedia(id)
+            try Task.checkCancellation()
+            if !saving {
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    record?.media = updated
+                }
+                shelf.revision += 1
+            }
+        } catch {
+            if !Task.isCancelled { message = error.localizedDescription }
         }
     }
 
@@ -513,8 +577,66 @@ private struct TagFlow: Layout {
     }
 }
 
+private struct MangaPageThumbCell: View {
+    let mediaID: Int
+    let pageIndex: Int
+    let isCurrent: Bool
+    @EnvironmentObject private var shelf: Shelf
+    @State private var image: UIImage?
+
+    var body: some View {
+        ZStack(alignment: .bottomTrailing) {
+            Color(.tertiarySystemFill)
+            if let image {
+                GeometryReader { bounds in
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: bounds.size.width, height: bounds.size.height)
+                        .clipped()
+                }
+            } else {
+                Image(systemName: "photo")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            Text("\(pageIndex + 1)")
+                .font(.caption2.weight(.bold).monospacedDigit())
+                .foregroundStyle(.white)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(.black.opacity(0.65), in: Capsule())
+                .padding(5)
+        }
+        .aspectRatio(0.72, contentMode: .fit)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(isCurrent ? Color.heAccent : Color.clear, lineWidth: 2)
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 8))
+        .task(id: "\(mediaID)/\(pageIndex)") {
+            let key = "manga-page-thumb/\(mediaID)/\(pageIndex)" as NSString
+            if let cached = shelf.covers.object(forKey: key) {
+                image = cached
+                return
+            }
+            guard let bytes = try? await shelf.api.data(
+                "mobile/manga/\(mediaID)/page/\(pageIndex)",
+                query: [.init(name: "thumbnail", value: "true")]
+            ).0,
+                  let decoded = try? await decodedImage(bytes, maxPixels: 320),
+                  !Task.isCancelled else { return }
+            shelf.covers.setObject(decoded, forKey: key, cost: Int(decoded.size.width * decoded.size.height) * 4)
+            image = decoded
+        }
+    }
+}
+
 private struct MediaStage: View {
     let lineup: [Media]
+    let initialPage: Int?
     let close: () -> Void
     @ObservedObject private var orientation = OrientationLock.shared
     @State private var index: Int
@@ -523,12 +645,13 @@ private struct MediaStage: View {
     @State private var dismissDragY: CGFloat = 0
     @State private var edgeDragX: CGFloat = 0
 
-    init(first: Media, neighbors: [Media], close: @escaping () -> Void) {
+    init(first: Media, neighbors: [Media], initialPage: Int? = nil, close: @escaping () -> Void) {
         let candidates = neighbors.filter { $0.mediaType == first.mediaType }
         if (first.kind == .video || first.kind == .image), let n = candidates.firstIndex(where: { $0.id == first.id }) {
             self.lineup = candidates
             _index = State(initialValue: n)
         } else { lineup = [first]; _index = State(initialValue: 0) }
+        self.initialPage = initialPage
         self.close = close
     }
 
@@ -612,6 +735,24 @@ private struct MediaStage: View {
                                 onClose: dismissStage,
                                 onChromeChange: { visible in
                                     if idx == index { chromeVisible = visible }
+                                },
+                                onVideoEnded: { order in
+                                    guard idx == index, lineup.count > 1 else { return }
+                                    switch order {
+                                    case .loopOne:
+                                        break
+                                    case .sequential:
+                                        withAnimation(.easeInOut(duration: 0.25)) {
+                                            index = (index + 1) % lineup.count
+                                        }
+                                    case .shuffle:
+                                        let others = lineup.indices.filter { $0 != index }
+                                        if let nextIndex = others.randomElement() {
+                                            withAnimation(.easeInOut(duration: 0.25)) {
+                                                index = nextIndex
+                                            }
+                                        }
+                                    }
                                 }
                             )
                             .safeAreaPadding(safeInsets)
@@ -655,6 +796,7 @@ private struct MediaStage: View {
         case .manga:
             ReaderView(
                 media: current,
+                initialPage: initialPage,
                 onClose: dismissStage,
                 onChromeChange: { chromeVisible = $0 }
             )
