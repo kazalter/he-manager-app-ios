@@ -65,20 +65,28 @@ final class LibraryJourneyTests: XCTestCase {
         let favorited = expectation(for: NSPredicate(format: "label == %@", "取消收藏"), evaluatedWith: heart)
         await fulfillment(of: [favorited], timeout: 8)
         app.buttons["openMedia"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["readerImage"].waitForExistence(timeout: 10))
+        // Full-screen reader starts with chrome hidden; tap center to reveal floating controls.
+        let center = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         let next = app.buttons["下一页"]
+        if !next.exists { center.tap() }
         XCTAssertTrue(next.waitForExistence(timeout: 8))
         // Start the fixture at page 1 even after a prior test run.
         while app.buttons["上一页"].isEnabled { app.buttons["上一页"].tap() }
         next.tap()
         XCTAssertTrue(app.descendants(matching: .any)["readerImage"].waitForExistence(timeout: 10))
+        if !app.buttons["阅读方式"].exists { center.tap() }
         app.buttons["阅读方式"].tap()
         app.buttons["长条滚动"].tap()
         let strip = app.descendants(matching: .any)["comicStrip"].firstMatch
         XCTAssertTrue(strip.waitForExistence(timeout: 8))
+        if !app.buttons["下一页"].exists { center.tap() }
         app.buttons["下一页"].tap()
         app.buttons["上一页"].tap()
+        if !app.buttons["阅读方式"].exists { center.tap() }
         app.buttons["阅读方式"].tap()
         app.buttons["单页翻阅"].tap()
+        if !app.buttons["closeViewer"].exists { center.tap() }
         app.buttons["closeViewer"].tap()
         let position = app.descendants(matching: .any)["savedPosition"].firstMatch
         XCTAssertTrue(position.waitForExistence(timeout: 8))
@@ -108,24 +116,45 @@ final class LibraryJourneyTests: XCTestCase {
             app.buttons["openMedia"].tap()
             if kind == "图片" {
                 XCTAssertTrue(app.descendants(matching: .any)["readerImage"].waitForExistence(timeout: 8))
-            } else {
-                if kind == "音频" {
-                    XCTAssertTrue(app.buttons["track-1"].waitForExistence(timeout: 8))
-                    XCTAssertTrue(app.buttons["播放速度"].waitForExistence(timeout: 8))
-                    app.buttons["播放速度"].tap()
-                    app.buttons["1.25×"].tap()
-                } else {
-                    let previous = app.buttons["上一个"]
-                    XCTAssertTrue(previous.waitForExistence(timeout: 8))
-                    previous.tap()
-                    XCTAssertTrue(app.navigationBars["Fixture second video"].waitForExistence(timeout: 8))
-                    app.buttons["下一个"].tap()
-                }
+                XCTAssertFalse(app.buttons["上一个"].exists)
+                XCTAssertFalse(app.buttons["下一个"].exists)
+                if !app.buttons["closeViewer"].exists { center.tap() }
+                XCTAssertTrue(app.buttons["closeViewer"].waitForExistence(timeout: 6))
+                app.buttons["closeViewer"].tap()
+            } else if kind == "音频" {
+                XCTAssertTrue(app.buttons["track-1"].waitForExistence(timeout: 8))
+                XCTAssertTrue(app.buttons["播放速度"].waitForExistence(timeout: 8))
+                app.buttons["播放速度"].tap()
+                app.buttons["1.25×"].tap()
                 // Wait for AVPlayer to decode real fixture media and write a position.
                 try await Task.sleep(for: .seconds(4))
+                app.buttons["closeViewer"].tap()
+                XCTAssertTrue(app.descendants(matching: .any)["savedPosition"].firstMatch.waitForExistence(timeout: 8))
+            } else {
+                // Immersive X-style video player + Telegram horizontal swipe switching.
+                XCTAssertTrue(element("nativePlayer", in: app).waitForExistence(timeout: 8))
+                XCTAssertFalse(app.buttons["上一个"].exists)
+                XCTAssertFalse(app.buttons["下一个"].exists)
+                // Swipe horizontally in the middle of the screen to switch to neighboring video and back.
+                let midRight = app.coordinate(withNormalizedOffset: CGVector(dx: 0.80, dy: 0.50))
+                let midLeft = app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.50))
+                midLeft.press(forDuration: 0.05, thenDragTo: midRight)
+                try await Task.sleep(for: .seconds(1))
+                center.tap()
+                XCTAssertTrue(element("video-fullscreen-toggle", in: app).waitForExistence(timeout: 6))
+                XCTAssertTrue(app.staticTexts["1 / 2"].waitForExistence(timeout: 6))
+                let videoShot = XCTAttachment(screenshot: app.screenshot())
+                videoShot.name = "全屏视频播放器"
+                videoShot.lifetime = .keepAlways
+                add(videoShot)
+                midRight.press(forDuration: 0.05, thenDragTo: midLeft)
+                // Wait for AVPlayer to decode real fixture media and write a position.
+                try await Task.sleep(for: .seconds(4))
+                if !app.buttons["closeViewer"].exists { center.tap() }
+                XCTAssertTrue(app.buttons["closeViewer"].waitForExistence(timeout: 6))
+                app.buttons["closeViewer"].tap()
+                XCTAssertTrue(app.descendants(matching: .any)["savedPosition"].firstMatch.waitForExistence(timeout: 8))
             }
-            app.buttons["closeViewer"].tap()
-            if kind != "图片" { XCTAssertTrue(app.descendants(matching: .any)["savedPosition"].firstMatch.waitForExistence(timeout: 8)) }
             app.navigationBars.buttons.element(boundBy: 0).tap()
         }
         app.tabBars.buttons["更多"].tap()

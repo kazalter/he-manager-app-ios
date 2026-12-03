@@ -516,7 +516,13 @@ private struct TagFlow: Layout {
 private struct MediaStage: View {
     let lineup: [Media]
     let close: () -> Void
+    @ObservedObject private var orientation = OrientationLock.shared
     @State private var index: Int
+    @State private var chromeVisible = false
+    @State private var imageZoomed = false
+    @State private var dismissDragY: CGFloat = 0
+    @State private var edgeDragX: CGFloat = 0
+
     init(first: Media, neighbors: [Media], close: @escaping () -> Void) {
         let candidates = neighbors.filter { $0.mediaType == first.mediaType }
         if (first.kind == .video || first.kind == .image), let n = candidates.firstIndex(where: { $0.id == first.id }) {
@@ -525,38 +531,238 @@ private struct MediaStage: View {
         } else { lineup = [first]; _index = State(initialValue: 0) }
         self.close = close
     }
-    var body: some View {
-        let item = lineup[index]
-        NavigationStack {
-            Group {
-                switch item.kind {
-                case .video, .audio: PlayerView(media: item)
-                case .image, .manga: ReaderView(media: item)
-                case nil: ContentUnavailableView("不支持此媒体类型", systemImage: "questionmark")
-                }
-            }.id(item.id)
-                .simultaneousGesture(DragGesture(minimumDistance: 45).onEnded { drag in
-                    guard item.kind == .video, abs(drag.translation.height) > max(85, abs(drag.translation.width) * 1.5) else { return }
-                    move(drag.translation.height < 0 ? 1 : -1)
-                })
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    if lineup.count > 1 {
-                        HStack {
-                            Button { move(-1) } label: { Label("上一个", systemImage: "chevron.backward") }.disabled(index == 0)
-                            Spacer()
-                            Text("\(index + 1) / \(lineup.count)").monospacedDigit().foregroundStyle(.secondary)
-                            Spacer()
-                            Button { move(1) } label: { Label("下一个", systemImage: "chevron.forward") }.disabled(index + 1 == lineup.count)
-                        }.font(.subheadline.weight(.medium)).padding(.horizontal).frame(height: 48).background(.bar)
-                    }
-                }
-                .navigationTitle(item.title).navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("完成", action: close).accessibilityIdentifier("closeViewer")
-                    }
-                }
-        }.tint(.heAccent)
+
+    private var current: Media { lineup[index] }
+
+    private var canPullDownToDismiss: Bool {
+        switch current.kind {
+        case .video: !orientation.isLandscape
+        case .image: !imageZoomed
+        default: false
+        }
     }
-    private func move(_ step: Int) { index = min(max(index + step, 0), lineup.count - 1) }
+
+    var body: some View {
+        Group {
+            if current.kind == .audio {
+                NavigationStack {
+                    PlayerView(media: current)
+                        .navigationTitle(current.title)
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("完成", action: dismissStage).accessibilityIdentifier("closeViewer")
+                            }
+                        }
+                }
+                .tint(.heAccent)
+            } else {
+                GeometryReader { proxy in
+                    ZStack {
+                        Color.black
+                            .opacity(max(0.35, 1.0 - Double(max(dismissDragY, edgeDragX)) / 520.0))
+                            .ignoresSafeArea()
+                        immersiveContent(safeInsets: proxy.safeAreaInsets)
+                            .offset(x: edgeDragX, y: dismissDragY)
+                            .scaleEffect(max(0.90, 1.0 - max(dismissDragY, edgeDragX) / 2200.0))
+                            .overlay(alignment: .leading) {
+                                EdgeBackSwipeZone(
+                                    onDrag: { dx in edgeDragX = dx },
+                                    onCommit: handleEdgeBack,
+                                    onCancel: { withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) { edgeDragX = 0 } }
+                                )
+                                .frame(width: 24)
+                                .padding(.vertical, 92)
+                            }
+                            .simultaneousGesture(pullDownGesture)
+                    }
+                    .frame(width: proxy.size.width, height: proxy.size.height)
+                }
+                .background(Color.black.ignoresSafeArea())
+                .statusBarHidden(!chromeVisible)
+                .persistentSystemOverlays(chromeVisible ? .automatic : .hidden)
+                .tint(.white)
+                .onAppear {
+                    chromeVisible = false
+                    if current.kind == .video { orientation.enterVideoPortrait() }
+                }
+                .onDisappear {
+                    if current.kind == .video { orientation.restoreDefault() }
+                }
+                .onChange(of: index) { _, _ in
+                    imageZoomed = false
+                    dismissDragY = 0
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func immersiveContent(safeInsets: EdgeInsets) -> some View {
+        switch current.kind {
+        case .video:
+            TabView(selection: $index) {
+                ForEach(Array(lineup.enumerated()), id: \.element.id) { idx, entry in
+                    Group {
+                        if abs(idx - index) <= 1 {
+                            PlayerView(
+                                media: entry,
+                                isActive: idx == index,
+                                positionText: lineup.count > 1 ? "\(idx + 1) / \(lineup.count)" : nil,
+                                onClose: dismissStage,
+                                onChromeChange: { visible in
+                                    if idx == index { chromeVisible = visible }
+                                }
+                            )
+                            .safeAreaPadding(safeInsets)
+                        } else {
+                            Color.black
+                        }
+                    }
+                    .tag(idx)
+                }
+            }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+            .ignoresSafeArea()
+            .accessibilityIdentifier("videoPager")
+        case .image:
+            TabView(selection: $index) {
+                ForEach(Array(lineup.enumerated()), id: \.element.id) { idx, entry in
+                    Group {
+                        if abs(idx - index) <= 1 {
+                            ReaderView(
+                                media: entry,
+                                positionText: lineup.count > 1 ? "\(idx + 1) / \(lineup.count)" : nil,
+                                onClose: dismissStage,
+                                onChromeChange: { visible in
+                                    if idx == index { chromeVisible = visible }
+                                },
+                                onZoomChange: { zoomed in
+                                    if idx == index { imageZoomed = zoomed }
+                                }
+                            )
+                            .safeAreaPadding(safeInsets)
+                        } else {
+                            Color.black
+                        }
+                    }
+                    .tag(idx)
+                }
+            }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+            .ignoresSafeArea()
+            .accessibilityIdentifier("imagePager")
+        case .manga:
+            ReaderView(
+                media: current,
+                onClose: dismissStage,
+                onChromeChange: { chromeVisible = $0 }
+            )
+        case .audio:
+            EmptyView()
+        case nil:
+            ZStack(alignment: .topLeading) {
+                ContentUnavailableView("不支持此媒体类型", systemImage: "questionmark")
+                    .preferredColorScheme(.dark)
+                Button(action: dismissStage) {
+                    Image(systemName: "chevron.left")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 40, height: 40)
+                        .background(.black.opacity(0.55), in: Circle())
+                }
+                .padding(.top, 12).padding(.leading, 16)
+                .accessibilityIdentifier("closeViewer")
+                .accessibilityLabel("返回")
+            }
+        }
+    }
+
+    private var pullDownGesture: some Gesture {
+        DragGesture(minimumDistance: 24)
+            .onChanged { value in
+                guard canPullDownToDismiss,
+                      edgeDragX == 0,
+                      value.translation.height > 18,
+                      value.translation.height > abs(value.translation.width) * 1.6 else { return }
+                dismissDragY = value.translation.height
+            }
+            .onEnded { value in
+                guard dismissDragY > 0 else { return }
+                if value.translation.height > 110 || value.predictedEndTranslation.height > 200 {
+                    dismissStage()
+                } else {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) { dismissDragY = 0 }
+                }
+            }
+    }
+
+    private func handleEdgeBack() {
+        edgeDragX = 0
+        if current.kind == .video && orientation.isLandscape {
+            orientation.exitLandscapeToPortrait()
+        } else {
+            dismissStage()
+        }
+    }
+
+    private func dismissStage() {
+        orientation.restoreDefault()
+        close()
+    }
+}
+
+private struct EdgeBackSwipeZone: UIViewRepresentable {
+    let onDrag: (CGFloat) -> Void
+    let onCommit: () -> Void
+    let onCancel: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onDrag: onDrag, onCommit: onCommit, onCancel: onCancel) }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.backgroundColor = .clear
+        let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePan(_:)))
+        pan.delegate = context.coordinator
+        view.addGestureRecognizer(pan)
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.onDrag = onDrag
+        context.coordinator.onCommit = onCommit
+        context.coordinator.onCancel = onCancel
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var onDrag: (CGFloat) -> Void
+        var onCommit: () -> Void
+        var onCancel: () -> Void
+
+        init(onDrag: @escaping (CGFloat) -> Void, onCommit: @escaping () -> Void, onCancel: @escaping () -> Void) {
+            self.onDrag = onDrag
+            self.onCommit = onCommit
+            self.onCancel = onCancel
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return true }
+            let v = pan.velocity(in: pan.view)
+            return v.x > 0 && abs(v.x) > abs(v.y) * 1.2
+        }
+
+        @objc func handlePan(_ pan: UIPanGestureRecognizer) {
+            let dx = max(0, pan.translation(in: pan.view).x)
+            let vx = pan.velocity(in: pan.view).x
+            switch pan.state {
+            case .began, .changed:
+                onDrag(dx)
+            case .ended:
+                if dx > 65 || vx > 450 { onCommit() }
+                else { onCancel() }
+            default:
+                onCancel()
+            }
+        }
+    }
 }

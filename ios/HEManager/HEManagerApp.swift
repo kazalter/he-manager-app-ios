@@ -56,6 +56,7 @@ final class Connection: ObservableObject {
 
 @main
 struct HEManagerApp: App {
+    @UIApplicationDelegateAdaptor(AppOrientationDelegate.self) private var appDelegate
     @StateObject private var connection = Connection()
     @AppStorage("appearance") private var appearance = "system"
     var body: some Scene {
