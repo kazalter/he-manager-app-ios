@@ -402,7 +402,7 @@ private struct DashboardAttentionWorks: View {
                     HStack(spacing: 12) {
                         Cover(name: work.coverPath, kind: kind)
                             .frame(width: 36, height: 48)
-                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                            .clipShape(RoundedRectangle(cornerRadius: HETheme.Radius.badge, style: .continuous))
                         VStack(alignment: .leading, spacing: 3) {
                             Text(work.title).lineLimit(2)
                             Text("\(work.rating > 0 ? "\(work.rating) 星" : "未评分") · \(relativeOpened(work.lastOpenedAt))")
@@ -608,7 +608,7 @@ private struct DashboardHeatmap: View {
     }
 
     private func ink(_ level: Int) -> Color {
-        level == 0 ? Color(.tertiarySystemFill) : .heAccent.opacity(Double(level) * 0.20 + 0.16)
+        level == 0 ? HETheme.fill : .heAccent.opacity(Double(level) * 0.20 + 0.16)
     }
 
     private var utcCalendar: Calendar {

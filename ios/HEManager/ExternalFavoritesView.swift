@@ -64,12 +64,10 @@ struct ExternalFavoritesView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: HETheme.Space.stack) {
                 if let sourceProblem {
                     RetryView(message: sourceProblem) { Task { await loadSources() } }
-                        .padding()
-                        .frame(maxWidth: .infinity)
-                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                        .heCard()
                 }
                 if let source {
                     VStack(alignment: .leading, spacing: 10) {
@@ -84,51 +82,22 @@ struct ExternalFavoritesView: View {
                         Divider()
                         SourceSyncStatus(source: source, provider: provider)
                     }
-                    .padding(14)
-                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                    .heCard(padding: 14, radius: HETheme.Radius.field)
 
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack(spacing: 8) {
-                            Text("收藏作品").font(.headline)
-                            Spacer()
+                    VStack(alignment: .leading, spacing: HETheme.Space.row) {
+                        HESectionHeader(title: "收藏作品") {
                             DisplayModeMenu(mode: $displayMode, accessibilityID: "external-display-mode")
                         }
 
-                        HStack(spacing: 9) {
-                            Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
-                            TextField("搜索标题或分类", text: $search)
-                                .textInputAutocapitalization(.never).autocorrectionDisabled().submitLabel(.search)
-                                .focused($searching).onSubmit { searching = false }
-                                .accessibilityIdentifier("external-search")
-                            if !search.isEmpty {
-                                Button {
-                                    search = ""
-                                    searching = false
-                                } label: {
-                                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                                }.buttonStyle(.borderless).accessibilityLabel("清除搜索")
-                            }
-                        }
-                        .padding(.horizontal, 12)
-                        .frame(height: 40)
-                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+                        HESearchField(prompt: "搜索标题或分类", text: $search, identifier: "external-search", focus: $searching)
 
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) {
                                 ForEach(ExternalWorkFilter.allCases) { option in
-                                    let active = statusFilter == option
-                                    Button {
+                                    HEChip(title: option.label, isActive: statusFilter == option,
+                                           identifier: "external-filter-\(option.rawValue)") {
                                         statusFilter = option
-                                    } label: {
-                                        Text(option.label)
-                                            .font(.subheadline.weight(.medium))
-                                            .foregroundStyle(active ? Color.white : .primary)
-                                            .padding(.horizontal, 13)
-                                            .padding(.vertical, 7)
-                                            .background(active ? Color.heAccent : Color(.secondarySystemGroupedBackground), in: Capsule())
                                     }
-                                    .buttonStyle(.plain)
-                                    .accessibilityIdentifier("external-filter-\(option.rawValue)")
                                 }
                             }
                         }
@@ -146,7 +115,7 @@ struct ExternalFavoritesView: View {
                                     }
                                 }
                             }
-                            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                            .heSurface(radius: HETheme.Radius.field)
                         }
                     } else {
                         let colCount = displayMode.gridColumns(for: sizeClass)
@@ -160,9 +129,7 @@ struct ExternalFavoritesView: View {
 
                     if let pageProblem {
                         RetryView(message: pageProblem) { reload += 1 }
-                            .frame(maxWidth: .infinity)
-                            .padding()
-                            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                            .heCard()
                     } else if gettingPage {
                         HStack(spacing: 10) {
                             ProgressView()
@@ -205,7 +172,7 @@ struct ExternalFavoritesView: View {
             }
             .padding()
         }
-        .background(Color(.systemGroupedBackground))
+        .background(HETheme.page)
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle(provider.title)
         .navigationBarTitleDisplayMode(.inline)
@@ -428,7 +395,7 @@ struct ExternalWorkRow: View {
         HStack(spacing: 12) {
             ExternalCover(work: work)
                 .frame(width: 48, height: 60)
-                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .clipShape(RoundedRectangle(cornerRadius: HETheme.Radius.badge, style: .continuous))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 5) {
                 Text(work.title).font(.headline).lineLimit(3)

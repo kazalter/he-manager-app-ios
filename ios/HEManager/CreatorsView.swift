@@ -90,7 +90,7 @@ private struct CreatorKindChips: View {
 
     var body: some View {
         ScrollView(.horizontal) {
-            HStack(spacing: 7) {
+            HStack(spacing: 8) {
                 chip(nil)
                 ForEach([MediaKind.manga, .video, .image, .audio], id: \.self) { chip($0) }
             }
@@ -98,23 +98,14 @@ private struct CreatorKindChips: View {
     }
 
     private func chip(_ kind: MediaKind?) -> some View {
-        let active = selection == kind
         let key = kind?.rawValue ?? "all"
         let label = kind?.label ?? "全部"
         let count = counts.map { $0[key, default: 0] }
-        return Button { selection = kind } label: {
-            HStack(spacing: 4) {
-                Text(label)
-                if let count { Text(count, format: .number).monospacedDigit() }
-            }
-            .font(.subheadline.weight(.medium))
-            .foregroundStyle(active ? Color.white : Color.primary)
-            .padding(.horizontal, 11).frame(minHeight: 38)
-            .background(active ? Color.heAccent : Color(.tertiarySystemFill), in: Capsule())
-        }.buttonStyle(.plain)
-            .accessibilityLabel(label)
-            .accessibilityValue(count.map(String.init) ?? "")
-            .accessibilityAddTraits(active ? .isSelected : [])
+        return HEChip(title: label,
+                      count: count,
+                      isActive: selection == kind,
+                      accessibilityLabel: label,
+                      accessibilityValue: count.map(String.init) ?? "") { selection = kind }
     }
 }
 
@@ -492,7 +483,8 @@ struct CreatorWorks: View {
     private func workRow(_ item: Media) -> some View {
         HStack(spacing: 14) {
             Cover(name: item.coverPath, kind: item.kind)
-                .frame(width: 48, height: 60).clipShape(RoundedRectangle(cornerRadius: 6))
+                .frame(width: 48, height: 60)
+                .clipShape(RoundedRectangle(cornerRadius: HETheme.Radius.thumbnail, style: .continuous))
             VStack(alignment: .leading, spacing: 4) {
                 Text(item.title)
                 HStack(spacing: 6) {

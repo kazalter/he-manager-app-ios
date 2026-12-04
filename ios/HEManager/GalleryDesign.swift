@@ -38,7 +38,7 @@ struct LibraryBanner: View {
                         }
                     }
                 }
-            }.clipShape(RoundedRectangle(cornerRadius: 18))
+            }.clipShape(RoundedRectangle(cornerRadius: HETheme.Radius.hero, style: .continuous))
     }
 }
 
@@ -48,8 +48,9 @@ struct GalleryTile: View {
     var wide = false
     private var mark: some View {
         Image(systemName: item.kind?.icon ?? "rectangle.stack")
-            .font(.caption.bold()).foregroundStyle(.white).padding(6)
-            .background(.black.opacity(0.58), in: Circle()).accessibilityHidden(true)
+            .font(.caption2.weight(.bold)).foregroundStyle(.white)
+            .frame(width: 26, height: 26)
+            .background(.black.opacity(0.55), in: Circle()).accessibilityHidden(true)
     }
     private var byline: String {
         if item.kind == .manga, let count = item.pageCount, count > 0 { return "\(count) 页" }
@@ -59,7 +60,9 @@ struct GalleryTile: View {
     var body: some View {
         if list {
             HStack(spacing: 13) {
-                Cover(name: item.coverPath, kind: item.kind).frame(width: 60, height: 72).clipShape(RoundedRectangle(cornerRadius: 8))
+                Cover(name: item.coverPath, kind: item.kind)
+                    .frame(width: 60, height: 72)
+                    .clipShape(RoundedRectangle(cornerRadius: HETheme.Radius.thumbnail, style: .continuous))
                 VStack(alignment: .leading, spacing: 5) {
                     Text(item.title).font(.headline).lineLimit(2)
                     Text(item.artist ?? byline).font(.caption).foregroundStyle(.secondary)
@@ -67,7 +70,10 @@ struct GalleryTile: View {
                 Spacer()
                 if item.favorite { Image(systemName: "heart.fill").foregroundStyle(Color.heAccent) }
                 Image(systemName: "chevron.forward").font(.caption).foregroundStyle(.tertiary)
-            }.padding(.vertical, 5)
+            }
+            .padding(.horizontal, HETheme.Inset.row)
+            .padding(.vertical, 9)
+            .background(HETheme.card, in: RoundedRectangle(cornerRadius: HETheme.Radius.card, style: .continuous))
         } else {
             VStack(alignment: .leading, spacing: 7) {
                 Cover(name: item.coverPath, kind: item.kind)
@@ -80,8 +86,8 @@ struct GalleryTile: View {
                             Text(byline).font(.caption2.weight(.semibold)).monospacedDigit()
                         }.padding(8).foregroundStyle(.white)
                             .background(LinearGradient(colors: [.clear, .black.opacity(0.68)], startPoint: .top, endPoint: .bottom))
-                    }.clipShape(RoundedRectangle(cornerRadius: 10))
-                    .contentShape(RoundedRectangle(cornerRadius: 10))
+                    }.clipShape(RoundedRectangle(cornerRadius: HETheme.Radius.control, style: .continuous))
+                    .contentShape(RoundedRectangle(cornerRadius: HETheme.Radius.control, style: .continuous))
                 Text(item.title).font(.subheadline.weight(.semibold)).lineLimit(2)
                 if let artist = item.artist, !artist.isEmpty { Text(artist).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
             }.frame(maxWidth: .infinity, alignment: .topLeading).contentShape(Rectangle())
@@ -105,8 +111,8 @@ struct ContinueCard: View {
                     Spacer()
                     Image(systemName: "arrow.up.right.circle.fill").font(.title2)
                 }
-            }.padding(16).foregroundStyle(.white)
-        }.frame(height: 178).clipShape(RoundedRectangle(cornerRadius: 16))
+            }.padding(HETheme.Inset.card).foregroundStyle(.white)
+        }.frame(height: 178).clipShape(RoundedRectangle(cornerRadius: HETheme.Radius.hero, style: .continuous))
     }
 }
 
@@ -241,7 +247,7 @@ struct PaginationBar: View {
                     .font(.subheadline.weight(.medium))
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
-                    .background(Color(.secondarySystemGroupedBackground), in: Capsule())
+                    .background(HETheme.card, in: Capsule())
             }
             .buttonStyle(.plain)
             .disabled(!canGoPrev)
@@ -266,7 +272,7 @@ struct PaginationBar: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
-                .background(Color(.secondarySystemGroupedBackground), in: Capsule())
+                .background(HETheme.card, in: Capsule())
             }
             .buttonStyle(.plain)
             .disabled(busy || totalPages <= 1)
@@ -284,7 +290,7 @@ struct PaginationBar: View {
                 .font(.subheadline.weight(.medium))
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .background(Color(.secondarySystemGroupedBackground), in: Capsule())
+                .background(HETheme.card, in: Capsule())
             }
             .buttonStyle(.plain)
             .disabled(!canGoNext)

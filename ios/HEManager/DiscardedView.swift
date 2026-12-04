@@ -86,14 +86,8 @@ struct DiscardedView: View {
     var body: some View {
         List {
             Section {
-                HStack(spacing: 10) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
-                    TextField("搜索丢弃记录", text: $search)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .accessibilityIdentifier("discarded-search")
-                }
-                .disabled(forbidden)
+                HESearchField(prompt: "搜索丢弃记录", text: $search, identifier: "discarded-search")
+                    .disabled(forbidden)
             } footer: {
                 Text("后续扫描、同步和下载会跳过这些内容。")
             }

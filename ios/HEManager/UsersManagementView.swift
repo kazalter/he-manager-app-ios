@@ -123,11 +123,7 @@ struct UsersManagementView: View {
     }
 
     private func badge(_ label: String, color: Color) -> some View {
-        Text(label)
-            .font(.caption.weight(.medium))
-            .foregroundStyle(color)
-            .padding(.horizontal, 7).padding(.vertical, 3)
-            .background(color.opacity(0.12), in: Capsule())
+        HETag(text: label, tint: color)
             .fixedSize(horizontal: true, vertical: false)
     }
 

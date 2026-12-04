@@ -23,6 +23,7 @@
 		8091298CA6246C1B87A79C26 /* ExternalDownloads.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14C78F7243A39DF33EBD243F /* ExternalDownloads.swift */; };
 		8C8E8272479274AF6D358C4C /* GalleryDesign.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8206ED22F9126AE5A09F39D /* GalleryDesign.swift */; };
 		A095D7FC171E84DDB8AFC0C7 /* ExternalFavoritesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3BD4653D334A70181ABBC1DB /* ExternalFavoritesView.swift */; };
+		A419EE0D4FC8A62A7D2E52E5 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7CF85DBEB0CBB34C4E297E9 /* Theme.swift */; };
 		AF275F399A89EE7D3B81E4CF /* DiscardedView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B7597C46F067261AA4554D0 /* DiscardedView.swift */; };
 		B2759230DEB2D95692AEA1BE /* OrientationManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADD12E12CE2484E78F55D396 /* OrientationManager.swift */; };
 		B79BB13D1E3B67C34AA8F51B /* ReaderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 07DE15A9DBA32DD3B9B2FFD2 /* ReaderView.swift */; };
@@ -92,6 +93,7 @@
 		CCEAA10D50DB9E6815860C33 /* DownloadCenterView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadCenterView.swift; sourceTree = "<group>"; };
 		DDB618DCF0E5D636C06AA13D /* PawchiveView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PawchiveView.swift; sourceTree = "<group>"; };
 		E1F54E2D40065B46CE6A6614 /* HEManager.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = HEManager.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		E7CF85DBEB0CBB34C4E297E9 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
 		EC32B027CAB6FBA517D1EE3B /* TagsManagementView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TagsManagementView.swift; sourceTree = "<group>"; };
 		F67A28B7DD08D5AAC8D5E5B7 /* FilterSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilterSheet.swift; sourceTree = "<group>"; };
 		FCF2AE083B3C6AB880318B6E /* HEManagerApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HEManagerApp.swift; sourceTree = "<group>"; };
@@ -182,6 +184,7 @@
 				86499D1BBCF2494DA1CBBDD1 /* ServerSettingsView.swift */,
 				9F7B8A867E505D6784302889 /* StatsDashboardView.swift */,
 				EC32B027CAB6FBA517D1EE3B /* TagsManagementView.swift */,
+				E7CF85DBEB0CBB34C4E297E9 /* Theme.swift */,
 				57FD0FCBF40D6795BEE2AC5D /* UsersManagementView.swift */,
 				29447B80353CB9FA6B305635 /* WebTool.swift */,
 				A9339E066364537B92324867 /* WorkEditor.swift */,
@@ -341,6 +344,7 @@
 				F309F97124B3E719B630CB03 /* ServerSettingsView.swift in Sources */,
 				20C3632B26D3D3E7789DBFF6 /* StatsDashboardView.swift in Sources */,
 				FAE3161DA08919D9613E2295 /* TagsManagementView.swift in Sources */,
+				A419EE0D4FC8A62A7D2E52E5 /* Theme.swift in Sources */,
 				E001033D5415946B28CBE7FC /* UsersManagementView.swift in Sources */,
 				DD0146DE58418E0920D8328A /* WebTool.swift in Sources */,
 				3F10F7C16F6C43F3336DAAFA /* WorkEditor.swift in Sources */,

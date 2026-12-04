@@ -6,6 +6,20 @@ struct MoreView: View {
     @EnvironmentObject private var shelf: Shelf
     @AppStorage("appearance") private var appearance = "system"
     @State private var confirm = false
+
+    /// Row icon in a tinted rounded tile, so every entry lines up and reads as one group.
+    private func row(_ title: String, _ icon: String) -> some View {
+        Label {
+            Text(title)
+        } icon: {
+            Image(systemName: icon)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Color.heAccent)
+                .frame(width: 30, height: 30)
+                .background(Color.heAccent.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+    }
+
     var body: some View {
         NavigationStack {
             List {
@@ -13,34 +27,35 @@ struct MoreView: View {
                     LibraryBanner(title: session.account.username, subtitle: session.account.isAdmin ? "管理员" : "个人账号", emblem: "person.crop.circle")
                         .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
                     HStack {
-                        Text(session.base.absoluteString).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
+                        Label(session.base.absoluteString, systemImage: "server.rack")
+                            .font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
                         Spacer()
                         Button { confirm = true } label: { Image(systemName: "rectangle.portrait.and.arrow.right").frame(width: 44, height: 44) }
                             .buttonStyle(.borderless).accessibilityLabel("退出登录")
                     }
                 }
                 Section("我的媒体库") {
-                    NavigationLink { CreatorsView() } label: { Label("创作者", systemImage: "person.2") }
+                    NavigationLink { CreatorsView() } label: { row("创作者", "person.2") }
                     NavigationLink {
                         StatsDashboardView { shelf.openLibrary(with: $0) }
-                    } label: { Label("数据看板", systemImage: "chart.bar.xaxis") }
+                    } label: { row("数据看板", "chart.bar.xaxis") }
                     NavigationLink {
                         TagsManagementView { shelf.openLibrary(with: $0) }
-                    } label: { Label("标签管理", systemImage: "tag") }
+                    } label: { row("标签管理", "tag") }
                     if session.account.isAdmin {
-                        NavigationLink { DownloadCenterView() } label: { Label("下载任务", systemImage: "arrow.down.circle") }
+                        NavigationLink { DownloadCenterView() } label: { row("下载任务", "arrow.down.circle") }
                     }
                 }
                 Section("图鉴") {
-                    NavigationLink { BD2GalleryView() } label: { Label("角色鉴赏", systemImage: "figure.dance") }
-                    NavigationLink { Live2DGalleryView() } label: { Label("碧蓝航线", systemImage: "water.waves") }
+                    NavigationLink { BD2GalleryView() } label: { row("角色鉴赏", "figure.dance") }
+                    NavigationLink { Live2DGalleryView() } label: { row("碧蓝航线", "water.waves") }
                 }
                 if session.account.isAdmin {
                     Section("管理") {
-                        NavigationLink { AssistantView() } label: { Label("媒体库管家", systemImage: "bubble.left.and.sparkles") }
-                        NavigationLink { DedupView() } label: { Label("重复媒体管理", systemImage: "square.on.square") }
-                        NavigationLink { DiscardedView() } label: { Label("丢弃记录", systemImage: "archivebox") }
-                        NavigationLink { UsersManagementView() } label: { Label("用户管理", systemImage: "person.2.badge.gearshape") }
+                        NavigationLink { AssistantView() } label: { row("媒体库管家", "bubble.left.and.sparkles") }
+                        NavigationLink { DedupView() } label: { row("重复媒体管理", "square.on.square") }
+                        NavigationLink { DiscardedView() } label: { row("丢弃记录", "archivebox") }
+                        NavigationLink { UsersManagementView() } label: { row("用户管理", "person.2.badge.gearshape") }
                     }
                 }
                 Section("设备外观") {
@@ -50,7 +65,7 @@ struct MoreView: View {
                 }
                 if session.account.isAdmin {
                     Section("服务器") {
-                        NavigationLink { ServerSettingsView() } label: { Label("服务器设置", systemImage: "gearshape.2") }
+                        NavigationLink { ServerSettingsView() } label: { row("服务器设置", "gearshape.2") }
                     }
                 }
             }.navigationTitle("更多").alert("退出当前账号？", isPresented: $confirm) {

@@ -379,7 +379,7 @@ struct DedupView: View {
         return HStack(spacing: 12) {
             Cover(name: pair.existing.coverPath, kind: pair.existing.kind)
                 .frame(width: 48, height: 58)
-                .clipShape(RoundedRectangle(cornerRadius: 7))
+                .clipShape(RoundedRectangle(cornerRadius: HETheme.Radius.thumbnail, style: .continuous))
             VStack(alignment: .leading, spacing: 4) {
                 Text(pair.existing.title).font(.subheadline.weight(.semibold)).lineLimit(2)
                 Text(pair.candidate.title).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
@@ -585,7 +585,7 @@ private struct DedupPairDetailView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Cover(name: media.coverPath, kind: media.kind)
                         .frame(height: 132)
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .clipShape(RoundedRectangle(cornerRadius: HETheme.Radius.thumbnail, style: .continuous))
                     HStack(alignment: .firstTextBaseline) {
                         Text(media.title).font(.subheadline.weight(.semibold))
                         Spacer(minLength: 4)
@@ -614,10 +614,13 @@ private struct DedupPairDetailView: View {
             LabeledContent("来源", value: media.sourceSite.flatMap { $0.isEmpty ? nil : $0 } ?? "未知")
         }
         .font(.footnote)
-        .padding(12)
+        .padding(HETheme.Inset.row)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.background, in: RoundedRectangle(cornerRadius: 12))
-        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.secondary.opacity(0.2)) }
+        .heSurface(radius: HETheme.Radius.field)
+        .overlay {
+            RoundedRectangle(cornerRadius: HETheme.Radius.field, style: .continuous)
+                .strokeBorder(HETheme.hairline)
+        }
     }
 
     private func resolve(_ action: DedupResolution) async {

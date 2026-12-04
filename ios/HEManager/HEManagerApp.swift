@@ -99,7 +99,7 @@ private struct RestoreSessionView: View {
         }
         .padding()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(.systemGroupedBackground))
+        .background(HETheme.page)
         .task(id: retry) {
             problem = nil
             do { try await connection.validateRestoredSession() }
@@ -158,7 +158,7 @@ struct SignInView: View {
                 }.disabled(busy)
             }.frame(maxWidth: 430).padding(.horizontal, 20).padding(.top, 32).padding(.bottom, 24)
             .frame(maxWidth: .infinity)
-        }.background(Color(.systemGroupedBackground)).scrollDismissesKeyboard(.interactively)
+        }.background(HETheme.page).scrollDismissesKeyboard(.interactively)
     }
     private var trimmedUsername: String { username.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -206,8 +206,10 @@ private func connectionProblem(_ error: Error) -> String {
 }
 
 private extension View {
+    /// Sign-in inputs: no auto-capitalisation or autocorrect, on the shared field surface.
     func fieldStyle() -> some View {
-        self.textInputAutocapitalization(.never).autocorrectionDisabled().padding(14)
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+        textInputAutocapitalization(.never).autocorrectionDisabled().padding(.horizontal, 14)
+            .frame(minHeight: 48)
+            .background(HETheme.card, in: RoundedRectangle(cornerRadius: HETheme.Radius.field, style: .continuous))
     }
 }
