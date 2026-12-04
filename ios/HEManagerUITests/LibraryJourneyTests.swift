@@ -1042,7 +1042,7 @@ final class LibraryJourneyTests: XCTestCase {
             throw XCTSkip("Point the fixture at the web viewer and model files.")
         }
         for original in [true, false] {
-            let args = ["--measure-live2d"] + (original ? ["--original-live2d-quality"] : [])
+            let args = ["--live2d-web", "--measure-live2d"] + (original ? ["--original-live2d-quality"] : [])
             let app = try await startFixture(extraArguments: args)
             switchTab("更多", in: app)
             popToMoreRoot(app)
@@ -1066,6 +1066,61 @@ final class LibraryJourneyTests: XCTestCase {
                 XCTAssertTrue(element("live2d-gallery-view", in: app).waitForExistence(timeout: 8))
             }
             app.terminate()
+        }
+    }
+
+    @MainActor func testLive2DNativeModels() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["HE_TEST_LIVE2D_NATIVE"] == "1" else {
+            throw XCTSkip("为测试服务配置 HE_FIXTURE_LIVE2D_MODELS，并安装 Cubism SDK。")
+        }
+        let app = try await startFixture(extraArguments: ["--measure-live2d"])
+        switchTab("更多", in: app)
+        popToMoreRoot(app)
+        tapMoreRow("碧蓝航线", in: app)
+        let gallery = element("live2d-gallery-view", in: app)
+        XCTAssertTrue(gallery.waitForExistence(timeout: 10))
+
+        for id in ["tiancheng_3", "lafeiii_3"] {
+            let skin = element("live2d-model-\(id)", in: app)
+            XCTAssertTrue(skin.waitForExistence(timeout: 8))
+            skin.tap()
+            let stage = element("live2d-metal-stage", in: app)
+            let timing = app.staticTexts["live2d-timing"]
+            XCTAssertTrue(stage.waitForExistence(timeout: 45))
+            XCTAssertTrue(timing.waitForExistence(timeout: 10))
+            let center = stage.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
+            center.tap()
+            let input = expectation(for: NSPredicate(format: "label CONTAINS %@", "触控到"), evaluatedWith: timing)
+            await fulfillment(of: [input], timeout: 10)
+            let timingSample = XCTAttachment(string: "\(id) Metal \(timing.label)")
+            timingSample.lifetime = .keepAlways
+            add(timingSample)
+
+            center.press(forDuration: 0.12, thenDragTo: stage.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.45)))
+            XCTAssertTrue(stage.exists)
+            let fullscreen = app.buttons["live2d-viewer-fullscreen"].firstMatch
+            fullscreen.tap()
+            XCTAssertTrue(app.buttons["live2d-close"].firstMatch.exists)
+            keepScreenshot(app, name: "Live2D-\(id)-Metal")
+            fullscreen.tap()
+
+            if environment["HE_TEST_LIVE2D_WEB"] == "1" {
+                app.buttons["live2d-player-options"].firstMatch.tap()
+                app.buttons["对照网页版"].firstMatch.tap()
+                let webTiming = app.staticTexts.matching(identifier: "live2d-timing")
+                    .matching(NSPredicate(format: "label CONTAINS %@", "2x · no MSAA")).firstMatch
+                XCTAssertTrue(webTiming.waitForExistence(timeout: 45))
+                let webSample = XCTAttachment(string: "\(id) WebKit \(webTiming.label)")
+                webSample.lifetime = .keepAlways
+                add(webSample)
+                app.buttons["live2d-web-options"].firstMatch.tap()
+                app.buttons["返回原生版"].firstMatch.tap()
+                XCTAssertTrue(stage.waitForExistence(timeout: 30))
+            }
+
+            app.buttons["live2d-close"].firstMatch.tap()
+            XCTAssertTrue(gallery.waitForExistence(timeout: 8))
         }
     }
 

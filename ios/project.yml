@@ -16,12 +16,29 @@ targets:
     type: application
     platform: iOS
     sources:
-      - HEManager
+      - path: HEManager
+        excludes: ["Live2D/*.js"]
+      - path: HEManager/Live2D/Live2DInteractionEngine.js
+        buildPhase: resources
+      - path: HEManager/Live2D/Live2DInteractionHost.js
+        buildPhase: resources
       - path: ../app/src/main/res/font/geist_bold.ttf
         buildPhase: resources
+    configFiles:
+      Debug: CubismBuild/Cubism.xcconfig
+      Release: CubismBuild/Cubism.xcconfig
+    postBuildScripts:
+      - name: Copy Cubism Metal shaders
+        script: |
+          if [ "${HE_CUBISM_NATIVE:-0}" = 1 ]; then
+            ditto "$SRCROOT/.cubism/$PLATFORM_NAME/FrameworkMetallibs" \
+              "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/FrameworkMetallibs"
+          fi
+        basedOnDependencyAnalysis: false
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.hemanager.mobile.ios
+        SWIFT_OBJC_BRIDGING_HEADER: HEManager/Live2D/HEManager-Bridging-Header.h
         INFOPLIST_FILE: HEManager/Info.plist
   HEManagerUITests:
     type: bundle.ui-testing

@@ -1,0 +1,2 @@
+// Locally installed, licensed SDK and platform-specific build products.
+#include? "../.cubism/Native.xcconfig"

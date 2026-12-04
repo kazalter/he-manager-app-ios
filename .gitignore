@@ -27,3 +27,6 @@ Thumbs.db
 xcuserdata/
 DerivedData/
 *.xcresult/
+
+# --- Local Live2D SDK and compiled shaders ----------------------------------
+/ios/.cubism/

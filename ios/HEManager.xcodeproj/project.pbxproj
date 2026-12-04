@@ -12,9 +12,11 @@
 		0B4B57C361D0EA2D429208C9 /* XSourceSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC3EBFE4559B20D71E6D9C9F /* XSourceSettingsView.swift */; };
 		1098B9F3A294D7220644CFE2 /* PawchiveDownloadsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E169F798E0980FB24DEF0C0 /* PawchiveDownloadsView.swift */; };
 		20C3632B26D3D3E7789DBFF6 /* StatsDashboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F7B8A867E505D6784302889 /* StatsDashboardView.swift */; };
+		21875766EC691688346E820C /* Live2DMetalView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9776B26F3DE2FFDF73374678 /* Live2DMetalView.swift */; };
 		3F10F7C16F6C43F3336DAAFA /* WorkEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9339E066364537B92324867 /* WorkEditor.swift */; };
 		57D4BFDFFBF2E571B48ABA41 /* Server.swift in Sources */ = {isa = PBXBuildFile; fileRef = 649AC63B3514AFB4E481D36F /* Server.swift */; };
 		5D3F69371EB14657DC854DC7 /* MediaDetail.swift in Sources */ = {isa = PBXBuildFile; fileRef = 749105BF7F9B72CCF2A78255 /* MediaDetail.swift */; };
+		61F093B6FF74DF49D82237C8 /* Live2DAssets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 93D21403AEAB8D903C9BA240 /* Live2DAssets.swift */; };
 		62E4DC014A2EB04482AB4B64 /* FilterSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = F67A28B7DD08D5AAC8D5E5B7 /* FilterSheet.swift */; };
 		65860DC28037F2B9A81364ED /* CreatorsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13697DE18C5B279B16E6193 /* CreatorsView.swift */; };
 		779A8E573E54E18624F96D87 /* ExternalSourceSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 395E2C0DF21ACB9251B0A2A0 /* ExternalSourceSettings.swift */; };
@@ -22,12 +24,15 @@
 		7E8E72E3973F473B00D13D71 /* XSourceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86A044952875217B61F6094B /* XSourceView.swift */; };
 		8091298CA6246C1B87A79C26 /* ExternalDownloads.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14C78F7243A39DF33EBD243F /* ExternalDownloads.swift */; };
 		8C8E8272479274AF6D358C4C /* GalleryDesign.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8206ED22F9126AE5A09F39D /* GalleryDesign.swift */; };
+		913A690E4D378D94ADEA848B /* HELive2DRenderer.mm in Sources */ = {isa = PBXBuildFile; fileRef = F5486B1A7100573BF4280542 /* HELive2DRenderer.mm */; };
 		A095D7FC171E84DDB8AFC0C7 /* ExternalFavoritesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3BD4653D334A70181ABBC1DB /* ExternalFavoritesView.swift */; };
 		A419EE0D4FC8A62A7D2E52E5 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7CF85DBEB0CBB34C4E297E9 /* Theme.swift */; };
 		AF275F399A89EE7D3B81E4CF /* DiscardedView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B7597C46F067261AA4554D0 /* DiscardedView.swift */; };
+		AF380503411FA3F17410DF76 /* Live2DInteractionHost.js in Resources */ = {isa = PBXBuildFile; fileRef = 12374A165949B6604ED6697C /* Live2DInteractionHost.js */; };
 		B2759230DEB2D95692AEA1BE /* OrientationManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADD12E12CE2484E78F55D396 /* OrientationManager.swift */; };
 		B79BB13D1E3B67C34AA8F51B /* ReaderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 07DE15A9DBA32DD3B9B2FFD2 /* ReaderView.swift */; };
 		BE4F7B4F204818CAA5A4582B /* MoreView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 25A79973A4B22A12F4B255C8 /* MoreView.swift */; };
+		BF89AE720F0C7D436CCE2FED /* Live2DNativePlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1FD02C58F03EC1D0B16ED2FF /* Live2DNativePlayer.swift */; };
 		C218E81EBF3557E4EC15DC06 /* PlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8DB1B903CCB0A62484C8ACD0 /* PlayerView.swift */; };
 		C843DDE83CA4D480677E6C57 /* DedupView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 48B643DFAD8D3551194739D4 /* DedupView.swift */; };
 		CB84F17E5F4FDBB7B39C8C18 /* Library.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B2F8C4CF319B45FA5B216FC /* Library.swift */; };
@@ -42,6 +47,8 @@
 		E4A5450D093AD304AE4DB972 /* AssistantView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 143085088D556514F1029930 /* AssistantView.swift */; };
 		E7D8E23CE42BDD42CDA5CB5D /* PawchiveModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A13306692B8998B952EF748 /* PawchiveModels.swift */; };
 		F309F97124B3E719B630CB03 /* ServerSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86499D1BBCF2494DA1CBBDD1 /* ServerSettingsView.swift */; };
+		F76CB9134136CB265AFD921B /* Live2DInteractionEngine.js in Resources */ = {isa = PBXBuildFile; fileRef = 22D363930619F496ADE217A6 /* Live2DInteractionEngine.js */; };
+		F79A59A0B90C43B2BE561B1B /* Live2DInteraction.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE0C09D56C068689F4880E01 /* Live2DInteraction.swift */; };
 		FAE3161DA08919D9613E2295 /* TagsManagementView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC32B027CAB6FBA517D1EE3B /* TagsManagementView.swift */; };
 		FB89DD08343D34C875123224 /* XSourceModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7EFE65AFB218AA0CE2E27BF /* XSourceModels.swift */; };
 /* End PBXBuildFile section */
@@ -60,8 +67,11 @@
 		07DE15A9DBA32DD3B9B2FFD2 /* ReaderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderView.swift; sourceTree = "<group>"; };
 		0E169F798E0980FB24DEF0C0 /* PawchiveDownloadsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PawchiveDownloadsView.swift; sourceTree = "<group>"; };
 		0E646A846DD6448E72822FD3 /* CharacterGalleryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CharacterGalleryView.swift; sourceTree = "<group>"; };
+		12374A165949B6604ED6697C /* Live2DInteractionHost.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = Live2DInteractionHost.js; sourceTree = "<group>"; };
 		143085088D556514F1029930 /* AssistantView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssistantView.swift; sourceTree = "<group>"; };
 		14C78F7243A39DF33EBD243F /* ExternalDownloads.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExternalDownloads.swift; sourceTree = "<group>"; };
+		1FD02C58F03EC1D0B16ED2FF /* Live2DNativePlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Live2DNativePlayer.swift; sourceTree = "<group>"; };
+		22D363930619F496ADE217A6 /* Live2DInteractionEngine.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = Live2DInteractionEngine.js; sourceTree = "<group>"; };
 		25A79973A4B22A12F4B255C8 /* MoreView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MoreView.swift; sourceTree = "<group>"; };
 		26E1A98F6E5ADB9BCE97B82B /* HEManagerUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = HEManagerUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		29447B80353CB9FA6B305635 /* WebTool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebTool.swift; sourceTree = "<group>"; };
@@ -70,6 +80,7 @@
 		3B2F8C4CF319B45FA5B216FC /* Library.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Library.swift; sourceTree = "<group>"; };
 		3BD4653D334A70181ABBC1DB /* ExternalFavoritesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExternalFavoritesView.swift; sourceTree = "<group>"; };
 		48B643DFAD8D3551194739D4 /* DedupView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DedupView.swift; sourceTree = "<group>"; };
+		4E73B57D67247EAF34C09892 /* HEManager-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "HEManager-Bridging-Header.h"; sourceTree = "<group>"; };
 		57FD0FCBF40D6795BEE2AC5D /* UsersManagementView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UsersManagementView.swift; sourceTree = "<group>"; };
 		5A13306692B8998B952EF748 /* PawchiveModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PawchiveModels.swift; sourceTree = "<group>"; };
 		6489D6BC1502FDD7179F3EB3 /* geist_bold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = geist_bold.ttf; sourceTree = "<group>"; };
@@ -82,6 +93,8 @@
 		8DB1B903CCB0A62484C8ACD0 /* PlayerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerView.swift; sourceTree = "<group>"; };
 		92D89EF882A7145CEB43068A /* DiscoverView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiscoverView.swift; sourceTree = "<group>"; };
 		92EF8D52263BB87B7806C333 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		93D21403AEAB8D903C9BA240 /* Live2DAssets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Live2DAssets.swift; sourceTree = "<group>"; };
+		9776B26F3DE2FFDF73374678 /* Live2DMetalView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Live2DMetalView.swift; sourceTree = "<group>"; };
 		9F7B8A867E505D6784302889 /* StatsDashboardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatsDashboardView.swift; sourceTree = "<group>"; };
 		A22791132DAAA6E8EC9FFCD5 /* LibraryJourneyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryJourneyTests.swift; sourceTree = "<group>"; };
 		A7EFE65AFB218AA0CE2E27BF /* XSourceModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XSourceModels.swift; sourceTree = "<group>"; };
@@ -92,9 +105,13 @@
 		CC3EBFE4559B20D71E6D9C9F /* XSourceSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XSourceSettingsView.swift; sourceTree = "<group>"; };
 		CCEAA10D50DB9E6815860C33 /* DownloadCenterView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadCenterView.swift; sourceTree = "<group>"; };
 		DDB618DCF0E5D636C06AA13D /* PawchiveView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PawchiveView.swift; sourceTree = "<group>"; };
+		DE0C09D56C068689F4880E01 /* Live2DInteraction.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Live2DInteraction.swift; sourceTree = "<group>"; };
 		E1F54E2D40065B46CE6A6614 /* HEManager.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = HEManager.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		E1F8D97FCE423F79850A45B5 /* HELive2DRenderer.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = HELive2DRenderer.h; sourceTree = "<group>"; };
+		E5C13F3AF2AD9FC7529FEED0 /* Cubism.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Cubism.xcconfig; sourceTree = "<group>"; };
 		E7CF85DBEB0CBB34C4E297E9 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
 		EC32B027CAB6FBA517D1EE3B /* TagsManagementView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TagsManagementView.swift; sourceTree = "<group>"; };
+		F5486B1A7100573BF4280542 /* HELive2DRenderer.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = HELive2DRenderer.mm; sourceTree = "<group>"; };
 		F67A28B7DD08D5AAC8D5E5B7 /* FilterSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilterSheet.swift; sourceTree = "<group>"; };
 		FCF2AE083B3C6AB880318B6E /* HEManagerApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HEManagerApp.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -112,6 +129,7 @@
 		10579B879077D1A9CFEF84C5 = {
 			isa = PBXGroup;
 			children = (
+				B54A3C00C38DE4EC1A7FAB69 /* CubismBuild */,
 				30A8A1839CCEF7A9E65CF993 /* HE-Manager-iOS */,
 				B687A840BBC81B75112CFC50 /* HEManager */,
 				155FD48E75393D4A2C09B442 /* HEManagerUITests */,
@@ -150,6 +168,14 @@
 				C21BFADE0BE54F02B035A385 /* src */,
 			);
 			path = app;
+			sourceTree = "<group>";
+		};
+		B54A3C00C38DE4EC1A7FAB69 /* CubismBuild */ = {
+			isa = PBXGroup;
+			children = (
+				E5C13F3AF2AD9FC7529FEED0 /* Cubism.xcconfig */,
+			);
+			path = CubismBuild;
 			sourceTree = "<group>";
 		};
 		B687A840BBC81B75112CFC50 /* HEManager */ = {
@@ -191,6 +217,7 @@
 				A7EFE65AFB218AA0CE2E27BF /* XSourceModels.swift */,
 				CC3EBFE4559B20D71E6D9C9F /* XSourceSettingsView.swift */,
 				86A044952875217B61F6094B /* XSourceView.swift */,
+				E0004E1100827C167B4CDC98 /* Live2D */,
 			);
 			path = HEManager;
 			sourceTree = "<group>";
@@ -201,6 +228,22 @@
 				FF7C84DBBE38A03C80E07406 /* main */,
 			);
 			path = src;
+			sourceTree = "<group>";
+		};
+		E0004E1100827C167B4CDC98 /* Live2D */ = {
+			isa = PBXGroup;
+			children = (
+				E1F8D97FCE423F79850A45B5 /* HELive2DRenderer.h */,
+				F5486B1A7100573BF4280542 /* HELive2DRenderer.mm */,
+				4E73B57D67247EAF34C09892 /* HEManager-Bridging-Header.h */,
+				93D21403AEAB8D903C9BA240 /* Live2DAssets.swift */,
+				DE0C09D56C068689F4880E01 /* Live2DInteraction.swift */,
+				22D363930619F496ADE217A6 /* Live2DInteractionEngine.js */,
+				12374A165949B6604ED6697C /* Live2DInteractionHost.js */,
+				9776B26F3DE2FFDF73374678 /* Live2DMetalView.swift */,
+				1FD02C58F03EC1D0B16ED2FF /* Live2DNativePlayer.swift */,
+			);
+			path = Live2D;
 			sourceTree = "<group>";
 		};
 		F43632DBF2E70240A68D2CDD /* font */ = {
@@ -228,6 +271,7 @@
 			buildPhases = (
 				BD3B785B75749FB43C37C33D /* Sources */,
 				4654E2393924907ECF0118A6 /* Resources */,
+				5937184F6C435FED3EA9AE95 /* Copy Cubism Metal shaders */,
 			);
 			buildRules = (
 			);
@@ -298,11 +342,35 @@
 			buildActionMask = 2147483647;
 			files = (
 				DE0538CC70DB6E88240E302E /* Assets.xcassets in Resources */,
+				F76CB9134136CB265AFD921B /* Live2DInteractionEngine.js in Resources */,
+				AF380503411FA3F17410DF76 /* Live2DInteractionHost.js in Resources */,
 				DCFCC15E8F923557AA7B182D /* geist_bold.ttf in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		5937184F6C435FED3EA9AE95 /* Copy Cubism Metal shaders */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Copy Cubism Metal shaders";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "if [ \"${HE_CUBISM_NATIVE:-0}\" = 1 ]; then\n  ditto \"$SRCROOT/.cubism/$PLATFORM_NAME/FrameworkMetallibs\" \\\n    \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/FrameworkMetallibs\"\nfi\n";
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		2CF217C6C72838964E3F5C30 /* Sources */ = {
@@ -330,8 +398,13 @@
 				779A8E573E54E18624F96D87 /* ExternalSourceSettings.swift in Sources */,
 				62E4DC014A2EB04482AB4B64 /* FilterSheet.swift in Sources */,
 				8C8E8272479274AF6D358C4C /* GalleryDesign.swift in Sources */,
+				913A690E4D378D94ADEA848B /* HELive2DRenderer.mm in Sources */,
 				03C8CE5B44E329C33F23DD06 /* HEManagerApp.swift in Sources */,
 				CB84F17E5F4FDBB7B39C8C18 /* Library.swift in Sources */,
+				61F093B6FF74DF49D82237C8 /* Live2DAssets.swift in Sources */,
+				F79A59A0B90C43B2BE561B1B /* Live2DInteraction.swift in Sources */,
+				21875766EC691688346E820C /* Live2DMetalView.swift in Sources */,
+				BF89AE720F0C7D436CCE2FED /* Live2DNativePlayer.swift in Sources */,
 				5D3F69371EB14657DC854DC7 /* MediaDetail.swift in Sources */,
 				BE4F7B4F204818CAA5A4582B /* MoreView.swift in Sources */,
 				B2759230DEB2D95692AEA1BE /* OrientationManager.swift in Sources */,
@@ -367,6 +440,7 @@
 /* Begin XCBuildConfiguration section */
 		248AC9B191FA1A35026E97B3 /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = E5C13F3AF2AD9FC7529FEED0 /* Cubism.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
@@ -377,6 +451,7 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.hemanager.mobile.ios;
 				SDKROOT = iphoneos;
+				SWIFT_OBJC_BRIDGING_HEADER = "HEManager/Live2D/HEManager-Bridging-Header.h";
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Release;
@@ -544,6 +619,7 @@
 		};
 		D1A83C898770D31649A3941D /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = E5C13F3AF2AD9FC7529FEED0 /* Cubism.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
@@ -554,6 +630,7 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.hemanager.mobile.ios;
 				SDKROOT = iphoneos;
+				SWIFT_OBJC_BRIDGING_HEADER = "HEManager/Live2D/HEManager-Bridging-Header.h";
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Debug;

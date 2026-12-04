@@ -414,10 +414,18 @@ struct Live2DGalleryView: View {
 
 private struct Live2DPlayerView: View {
     let model: Live2DModel
+    @State private var webComparison = ProcessInfo.processInfo.arguments.contains("--live2d-web")
 
     var body: some View {
-        CharacterPlayerView(title: model.name, badge: model.variant,
-                            fullscreenIdentifier: "live2d-viewer-fullscreen", source: .live2D(id: model.id))
+        if HELive2DRenderer.isAvailable && !webComparison {
+            Live2DNativePlayer(title: model.name, badge: model.variant, modelURL: model.url) {
+                webComparison = true
+            }
+        } else {
+            CharacterPlayerView(title: model.name, badge: model.variant,
+                                fullscreenIdentifier: "live2d-viewer-fullscreen", source: .live2D(id: model.id),
+                                openNativeVersion: HELive2DRenderer.isAvailable ? { webComparison = false } : nil)
+        }
     }
 }
 
@@ -605,11 +613,12 @@ private struct CharacterPlayerView: View {
     let badge: String?
     let fullscreenIdentifier: String
     let source: CharacterRenderer
+    var openNativeVersion: (() -> Void)?
     @EnvironmentObject private var shelf: Shelf
     @Environment(\.dismiss) private var dismiss
     @StateObject private var playback = CharacterPlayback()
     @State private var fullscreen = false
-    private let showTiming = ProcessInfo.processInfo.arguments.contains("--measure-live2d")
+    @State private var showTiming = ProcessInfo.processInfo.arguments.contains("--measure-live2d")
     @State private var visible = false
     @State private var revision = 0
     @State private var loops = true
@@ -646,7 +655,7 @@ private struct CharacterPlayerView: View {
             }
         }
         .overlay(alignment: .bottom) {
-            if let timing = playback.webTiming {
+            if showTiming, let timing = playback.webTiming {
                 Text(timing).font(.caption.monospacedDigit())
                     .padding(8)
                     .background(.regularMaterial, in: Capsule())
@@ -666,6 +675,7 @@ private struct CharacterPlayerView: View {
                     Spacer()
                     HStack(spacing: 0) {
                         spineControls
+                        webComparisonMenu
                         reloadButton
                         fullscreenButton
                     }
@@ -703,6 +713,7 @@ private struct CharacterPlayerView: View {
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
                 spineControls
+                webComparisonMenu
                 reloadButton
                 fullscreenButton
             }
@@ -714,8 +725,12 @@ private struct CharacterPlayerView: View {
         .onDisappear {
             visible = false
         }
-        .task(id: revision) {
-            guard showTiming && !source.isSpine else { return }
+        .task(id: showTiming) {
+            guard !source.isSpine else { return }
+            guard showTiming else {
+                playback.stopWebTiming()
+                return
+            }
             while !Task.isCancelled {
                 await playback.sampleWebTiming()
                 try? await Task.sleep(for: .milliseconds(500))
@@ -726,6 +741,19 @@ private struct CharacterPlayerView: View {
             if !Task.isCancelled, case .loading = playback.phase {
                 playback.phase = .failed("模型载入超时，请重新载入。")
             }
+        }
+    }
+
+    @ViewBuilder private var webComparisonMenu: some View {
+        if let openNativeVersion {
+            Menu {
+                Toggle("显示绘制耗时", isOn: $showTiming)
+                Button("返回原生版", systemImage: "iphone", action: openNativeVersion)
+            } label: {
+                Label("网页版选项", systemImage: "ellipsis.circle")
+                    .frame(minWidth: fullscreen ? 44 : nil, minHeight: fullscreen ? 44 : nil)
+            }
+            .accessibilityIdentifier("live2d-web-options")
         }
     }
 
@@ -787,6 +815,7 @@ private struct CharacterPlayerView: View {
         selectedSkin = nil
         hideEffectLayers = false
         playback.phase = .loading
+        playback.webTiming = nil
         revision += 1
     }
 }
@@ -839,6 +868,11 @@ private final class CharacterPlayback: ObservableObject {
               let value = try? await browser.evaluateJavaScript("window.heMeasureLive2D?.(true) ?? ''") as? String,
               !Task.isCancelled, self.browser === browser, !value.isEmpty else { return }
         webTiming = value
+    }
+
+    @MainActor func stopWebTiming() {
+        webTiming = nil
+        browser?.evaluateJavaScript("window.heMeasureLive2D?.(false)")
     }
 
     @MainActor func play(_ name: String, loop: Bool) {
@@ -1140,7 +1174,7 @@ private struct CharacterBrowser: UIViewRepresentable {
 }
 
 // The navigation controller's content-wide swipe must not steal a character drag on iOS 26.
-private struct Live2DNavigationGestures: UIViewControllerRepresentable {
+struct Live2DNavigationGestures: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> Controller { Controller() }
     func updateUIViewController(_ controller: Controller, context: Context) {}
     static func dismantleUIViewController(_ controller: Controller, coordinator: ()) { controller.restore() }
