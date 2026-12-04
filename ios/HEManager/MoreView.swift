@@ -52,7 +52,7 @@ struct MoreView: View {
                 }
                 if session.account.isAdmin {
                     Section("管理") {
-                        NavigationLink { AssistantView() } label: { row("媒体库管家", "bubble.left.and.sparkles") }
+                        NavigationLink { AssistantView() } label: { row("媒体库管家", "sparkles") }
                         NavigationLink { DedupView() } label: { row("重复媒体管理", "square.on.square") }
                         NavigationLink { DiscardedView() } label: { row("丢弃记录", "archivebox") }
                         NavigationLink { UsersManagementView() } label: { row("用户管理", "person.2.badge.gearshape") }
