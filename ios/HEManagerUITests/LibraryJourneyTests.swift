@@ -169,6 +169,70 @@ final class LibraryJourneyTests: XCTestCase {
         XCTAssertTrue(connect.waitForExistence(timeout: 8))
     }
 
+    @MainActor func testVideoLoopsAndPausesAtEnd() async throws {
+        let app = try await startFixture()
+        switchTab("媒体库", in: app)
+        app.buttons["视频"].tap()
+        let video = app.buttons["media-2"]
+        XCTAssertTrue(video.waitForExistence(timeout: 8))
+        video.tap()
+        app.buttons["openMedia"].tap()
+        XCTAssertTrue(element("nativePlayer", in: app).waitForExistence(timeout: 8))
+
+        let order = app.buttons["video-order-toggle"]
+        let progress = element("视频进度", in: app)
+        let playerTap = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+        let position = app.staticTexts.matching(NSPredicate(format: "label IN %@", ["1 / 2", "2 / 2"])).firstMatch
+        let play = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", "播放", "openMedia")).firstMatch
+        let pause = app.buttons["暂停"].firstMatch
+
+        func revealControls() {
+            for _ in 0..<3 {
+                if order.exists { return }
+                playerTap.tap()
+                if order.waitForExistence(timeout: 2) { return }
+            }
+            XCTFail("视频播放控件未显示")
+        }
+
+        func selectOrder(_ name: String) {
+            for _ in 0..<4 {
+                revealControls()
+                if order.value as? String == name { return }
+                order.tap()
+            }
+            XCTAssertEqual(order.value as? String, name)
+        }
+
+        func playNearEnd() {
+            revealControls()
+            if pause.exists { pause.tap() }
+            XCTAssertTrue(play.waitForExistence(timeout: 5))
+            progress.coordinate(withNormalizedOffset: CGVector(dx: 0.83, dy: 0.5)).tap()
+            XCTAssertEqual(progress.value as? String, "0:06")
+            play.tap()
+        }
+
+        selectOrder("循环本视频")
+        let originalPosition = position.label
+        playNearEnd()
+        let restarted = expectation(
+            for: NSPredicate(format: "value IN %@", ["0:00", "0:01", "0:02"]),
+            evaluatedWith: progress
+        )
+        await fulfillment(of: [restarted], timeout: 4)
+        revealControls()
+        XCTAssertTrue(pause.exists, "循环从头播放后应继续播放")
+        XCTAssertEqual(position.label, originalPosition)
+
+        selectOrder("播放完暂停")
+        playNearEnd()
+        XCTAssertTrue(play.waitForExistence(timeout: 5))
+        XCTAssertEqual(progress.value as? String, "0:08")
+        XCTAssertEqual(position.label, originalPosition)
+        app.buttons["closeViewer"].tap()
+    }
+
     @MainActor func testViewerStripZoomImageStripAndLandscapeCentering() async throws {
         let app = try await startFixture()
         let center = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))

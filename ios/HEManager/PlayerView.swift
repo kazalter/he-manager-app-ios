@@ -4,13 +4,14 @@ import MediaPlayer
 import SwiftUI
 
 enum VideoPlaybackOrder: String, CaseIterable {
-    case sequential, loopOne, shuffle
+    case sequential, loopOne, shuffle, pauseAtEnd
 
     var label: String {
         switch self {
         case .sequential: "顺序连播"
-        case .loopOne: "单集循环"
+        case .loopOne: "循环本视频"
         case .shuffle: "随机连播"
+        case .pauseAtEnd: "播放完暂停"
         }
     }
 
@@ -19,6 +20,7 @@ enum VideoPlaybackOrder: String, CaseIterable {
         case .sequential: "repeat"
         case .loopOne: "repeat.1"
         case .shuffle: "shuffle"
+        case .pauseAtEnd: "pause.circle"
         }
     }
 
@@ -26,7 +28,8 @@ enum VideoPlaybackOrder: String, CaseIterable {
         switch self {
         case .sequential: .loopOne
         case .loopOne: .shuffle
-        case .shuffle: .sequential
+        case .shuffle: .pauseAtEnd
+        case .pauseAtEnd: .sequential
         }
     }
 }
@@ -108,6 +111,8 @@ private final class Playback: ObservableObject {
     @Published private(set) var isPaused = true
     @Published private(set) var isMuted = false
     @Published private(set) var completed = false
+
+    var videoPlaybackOrder: VideoPlaybackOrder = .sequential
 
     private let sessionID = UUID()
     private var durations: [Double?] = []
@@ -329,7 +334,7 @@ private final class Playback: ObservableObject {
                                             toleranceBefore: .zero, toleranceAfter: .zero)
             guard request == generation, pendingSeek?.id == id else { return }
             pendingSeek = nil
-            if autoPlay, wantsPlayback, pageActive, !interrupted { player.play() }
+            if success, autoPlay, wantsPlayback, pageActive, !interrupted { player.play() }
             if success { save(force: true) }
             publishNowPlaying()
         }
@@ -409,9 +414,6 @@ private final class Playback: ObservableObject {
             .sink { [weak self] state in
                 guard let self, self.generation == request else { return }
                 self.isPaused = state == .paused
-                if self.media?.kind == .video, !self.interrupted {
-                    self.wantsPlayback = state != .paused
-                }
                 if state == .paused {
                     self.save(force: true)
                 } else if state == .playing, self.completed, self.duration > 0, self.elapsed < self.duration {
@@ -439,6 +441,11 @@ private final class Playback: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 guard let self, self.generation == request else { return }
+                if self.media?.kind == .video, self.videoPlaybackOrder == .loopOne,
+                   self.wantsPlayback, self.pageActive, !self.interrupted {
+                    self.seek(to: 0, autoPlay: true)
+                    return
+                }
                 self.completed = self.media?.kind != .audio || self.selected == self.tracks.count - 1
                 self.wantsPlayback = false
                 self.save(force: true)
@@ -838,6 +845,9 @@ private struct VideoPlayerDeck: View {
         .onChange(of: rate, initial: true) { _, newRate in
             playback.setRate(newRate)
         }
+        .onChange(of: playbackOrder, initial: true) { _, order in
+            playback.videoPlaybackOrder = order
+        }
         .onChange(of: effectiveChromeVisible, initial: true) { _, visible in
             if isActive { onChromeChange?(visible) }
         }
@@ -861,10 +871,7 @@ private struct VideoPlayerDeck: View {
         }
         .onChange(of: playback.completed) { _, completed in
             guard completed && isActive else { return }
-            if playbackOrder == .loopOne {
-                playback.seek(to: 0)
-                playback.resume()
-            } else if let onVideoEnded {
+            if playbackOrder != .pauseAtEnd, playbackOrder != .loopOne, let onVideoEnded {
                 onVideoEnded(playbackOrder)
             } else {
                 withAnimation(.easeInOut(duration: 0.25)) { showControls = true }
@@ -957,6 +964,7 @@ private struct VideoPlayerDeck: View {
 
                     Button {
                         let nextOrder = playbackOrder.next
+                        playback.videoPlaybackOrder = nextOrder
                         orderRaw = nextOrder.rawValue
                         orderToastTask?.cancel()
                         withAnimation(.easeOut(duration: 0.16)) { orderToast = nextOrder.label }

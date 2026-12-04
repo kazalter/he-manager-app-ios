@@ -1046,7 +1046,7 @@ private struct MediaStage: View {
                     onVideoEnded: { order in
                         guard idx == session.index, session.items.count > 1 else { return }
                         switch order {
-                        case .loopOne:
+                        case .loopOne, .pauseAtEnd:
                             break
                         case .sequential:
                             withAnimation(.easeInOut(duration: 0.25)) {
