@@ -609,6 +609,7 @@ private struct CharacterPlayerView: View {
     @Environment(\.dismiss) private var dismiss
     @StateObject private var playback = CharacterPlayback()
     @State private var fullscreen = false
+    private let showTiming = ProcessInfo.processInfo.arguments.contains("--measure-live2d")
     @State private var visible = false
     @State private var revision = 0
     @State private var loops = true
@@ -644,6 +645,16 @@ private struct CharacterPlayerView: View {
                 .background(Color(.systemBackground))
             }
         }
+        .overlay(alignment: .bottom) {
+            if let timing = playback.webTiming {
+                Text(timing).font(.caption.monospacedDigit())
+                    .padding(8)
+                    .background(.regularMaterial, in: Capsule())
+                    .padding()
+                    .accessibilityIdentifier("live2d-timing")
+                    .allowsHitTesting(false)
+            }
+        }
         .overlay(alignment: .top) {
             if fullscreen {
                 HStack(spacing: 0) {
@@ -666,12 +677,21 @@ private struct CharacterPlayerView: View {
                 .padding(.top, 6)
             }
         }
+        .background {
+            if !source.isSpine { Live2DNavigationGestures().allowsHitTesting(false) }
+        }
+        .navigationBarBackButtonHidden(!source.isSpine)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(fullscreen ? .hidden : .visible, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
         .statusBarHidden(fullscreen)
         .toolbar {
+            if !source.isSpine && !fullscreen {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { dismiss() } label: { Label("返回", systemImage: "chevron.backward") }
+                }
+            }
             if let badge {
                 ToolbarItem(placement: .principal) {
                     VStack(spacing: 2) {
@@ -693,6 +713,13 @@ private struct CharacterPlayerView: View {
         }
         .onDisappear {
             visible = false
+        }
+        .task(id: revision) {
+            guard showTiming && !source.isSpine else { return }
+            while !Task.isCancelled {
+                await playback.sampleWebTiming()
+                try? await Task.sleep(for: .milliseconds(500))
+            }
         }
         .task(id: revision) {
             try? await Task.sleep(for: .seconds(45))
@@ -804,7 +831,15 @@ private final class CharacterPlayback: ObservableObject {
     }
 
     @Published var phase = Phase.loading
+    @Published var webTiming: String?
     weak var browser: WKWebView?
+
+    @MainActor func sampleWebTiming() async {
+        guard let browser,
+              let value = try? await browser.evaluateJavaScript("window.heMeasureLive2D?.(true) ?? ''") as? String,
+              !Task.isCancelled, self.browser === browser, !value.isEmpty else { return }
+        webTiming = value
+    }
 
     @MainActor func play(_ name: String, loop: Bool) {
         browser?.callAsyncJavaScript("window.playAnimation?.(name, loop)", arguments: ["name": name, "loop": loop],
@@ -841,7 +876,8 @@ private struct CharacterBrowser: UIViewRepresentable {
         // Match WebTool's account boundary for legacy deployments with separate API and Web ports.
         if let origin = Self.origin(url),
            let data = try? JSONSerialization.data(withJSONObject: [
-               origin, Self.path(url), session.webBase == session.base ? session.token : "", source.modelID
+               origin, Self.path(url), session.webBase == session.base ? session.token : "", source.modelID,
+               !ProcessInfo.processInfo.arguments.contains("--original-live2d-quality")
            ]),
            let args = String(data: data, encoding: .utf8) {
             config.userContentController.addUserScript(WKUserScript(
@@ -866,7 +902,7 @@ private struct CharacterBrowser: UIViewRepresentable {
         browser.stopLoading()
         browser.configuration.userContentController.removeScriptMessageHandler(forName: "characterGallery")
         browser.configuration.userContentController.removeAllUserScripts()
-        browser.evaluateJavaScript("window.heReleaseCharacterRenderer?.()") { _, _ in
+        browser.evaluateJavaScript("window.heMeasureLive2D?.(false); window.heReleaseCharacterRenderer?.()") { _, _ in
             browser.loadHTMLString("", baseURL: nil)
         }
     }
@@ -956,7 +992,7 @@ private struct CharacterBrowser: UIViewRepresentable {
     }
 
     private static let bootstrap = #"""
-    (([origin, path, token, modelID]) => {
+    (([origin, path, token, modelID, preferSmoothness]) => {
         const normalizePath = (value) => value.replace(/^\/+|\/+$/g, '');
         if (location.origin !== origin || normalizePath(location.pathname) !== path) return;
         const send = (message) => window.webkit.messageHandlers.characterGallery.postMessage(message);
@@ -967,11 +1003,20 @@ private struct CharacterBrowser: UIViewRepresentable {
             return;
         }
 
+        // Keep gesture coordinates in CSS points. Limit drawing-buffer pixels
+        // before the hosted Pixi player reads DPR and creates its WebGL canvas.
+        const optimized = Boolean(modelID && preferSmoothness);
+        if (optimized) {
+            const density = Math.min(window.devicePixelRatio || 1, 2);
+            Object.defineProperty(window, 'devicePixelRatio', { configurable: true, get: () => density });
+        }
         const contexts = new Set();
         const getContext = HTMLCanvasElement.prototype.getContext;
         HTMLCanvasElement.prototype.getContext = function (type, ...args) {
+            const webGL = ['webgl', 'webgl2', 'experimental-webgl'].includes(type);
+            if (optimized && webGL) args[0] = { ...args[0], antialias: false };
             const context = getContext.call(this, type, ...args);
-            if (context && ['webgl', 'webgl2', 'experimental-webgl'].includes(type)) contexts.add(context);
+            if (context && webGL) contexts.add(context);
             return context;
         };
         window.heReleaseCharacterRenderer = () => {
@@ -1000,6 +1045,51 @@ private struct CharacterBrowser: UIViewRepresentable {
             }, { once: true });
             return;
         }
+
+        let stopMeasurement;
+        let measuredTiming = '';
+        window.heMeasureLive2D = (enabled) => {
+            if (!enabled) {
+                stopMeasurement?.();
+                stopMeasurement = undefined;
+                measuredTiming = '';
+                return measuredTiming;
+            }
+            if (stopMeasurement) return measuredTiming;
+            const canvasHost = document.querySelector('.canvas-host');
+            const renderer = canvasHost?.__pixiApp?.renderer;
+            const ticker = canvasHost?.__pixiApp?.ticker;
+            const canvas = canvasHost?.querySelector('canvas');
+            if (!ticker || !canvas) return '';
+            let times = [];
+            let touch = null;
+            let latency = null;
+            const trackInput = (event) => { touch = event.timeStamp; };
+            const trackDraw = () => {
+                const now = performance.now();
+                if (touch !== null) {
+                    latency = Math.max(0, now - touch);
+                    touch = null;
+                }
+                times.push(now);
+                if (now - times[0] < 1000 || times.length < 2) return;
+                const fps = 1000 * (times.length - 1) / (now - times[0]);
+                const gaps = times.slice(1).map((t, i) => t - times[i]).sort((a, b) => a - b);
+                const p95 = gaps[Math.floor((gaps.length - 1) * 0.95)];
+                const input = latency === null ? '' : ` · 触控到绘制 ${latency.toFixed(0)} ms`;
+                const aa = renderer?.gl?.getContextAttributes()?.antialias ? 'MSAA' : 'no MSAA';
+                measuredTiming = `${fps.toFixed(0)} FPS · P95 ${p95.toFixed(1)} ms · ${renderer.resolution}x · ${aa}${input}`;
+                times = [now];
+            };
+            const events = ['pointerdown', 'pointermove', 'pointerup'];
+            for (const event of events) canvas.addEventListener(event, trackInput);
+            ticker.add(trackDraw, undefined, -100);
+            stopMeasurement = () => {
+                for (const event of events) canvas.removeEventListener(event, trackInput);
+                ticker.remove(trackDraw);
+            };
+            return measuredTiming;
+        };
 
         // The HTTP renderer starts with the first manifest model. Its model query is desktop-only.
         const fetch = window.fetch.bind(window);
@@ -1047,4 +1137,34 @@ private struct CharacterBrowser: UIViewRepresentable {
         }, { once: true });
     })
     """#
+}
+
+// The navigation controller's content-wide swipe must not steal a character drag on iOS 26.
+private struct Live2DNavigationGestures: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+    func updateUIViewController(_ controller: Controller, context: Context) {}
+    static func dismantleUIViewController(_ controller: Controller, coordinator: ()) { controller.restore() }
+
+    final class Controller: UIViewController {
+        private var recognizers: [(UIGestureRecognizer, Bool)] = []
+
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            guard recognizers.isEmpty, let navigationController else { return }
+            var candidates = [navigationController.interactivePopGestureRecognizer]
+            if #available(iOS 26, *) { candidates.append(navigationController.interactiveContentPopGestureRecognizer) }
+            recognizers = candidates.compactMap { $0 }.map { ($0, $0.isEnabled) }
+            for (gesture, _) in recognizers { gesture.isEnabled = false }
+        }
+
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            restore()
+        }
+
+        func restore() {
+            for (gesture, enabled) in recognizers { gesture.isEnabled = enabled }
+            recognizers.removeAll()
+        }
+    }
 }

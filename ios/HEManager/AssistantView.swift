@@ -840,7 +840,8 @@ private struct AssistantToolResults: View {
     let runId: String
     @State private var response: AssistantResults?
     @State private var media: [AssistantMediaReference] = []
-    @State private var cards: [Int: Media] = [:]
+    @State private var cards: [Int: AssistantMediaCard] = [:]
+    @State private var cardsLoaded = false
     @State private var problem: String?
     @State private var expanded = false
 
@@ -855,6 +856,11 @@ private struct AssistantToolResults: View {
                         mediaCard(item)
                     }
                     .buttonStyle(.plain)
+                    .task(id: cardsLoaded) {
+                        if cardsLoaded, cards[item.id] == nil {
+                            await loadSingleCard(item.id)
+                        }
+                    }
                 }
                 if media.count > 5 {
                     Button(expanded ? "收起作品" : "显示全部 \(media.count) 部作品") { expanded.toggle() }
@@ -862,7 +868,12 @@ private struct AssistantToolResults: View {
                 }
             }
             if let response {
-                ForEach(response.items) { tool in resultSummary(tool) }
+                ForEach(response.items) { tool in
+                    if let preview = tool.imagePreview {
+                        AssistantPreviewImage(api: api, preview: preview)
+                    }
+                    resultSummary(tool)
+                }
                 if response.truncated { Text("部分工具结果已截断").font(.caption).foregroundStyle(.secondary) }
             }
             if let problem {
@@ -908,10 +919,21 @@ private struct AssistantToolResults: View {
         }
     }
 
+    private func loadSingleCard(_ id: Int) async {
+        guard let card = try? await api.get(AssistantMediaCard.self, "mobile/media/\(id)"),
+              !Task.isCancelled else { return }
+        cards[card.id] = card
+    }
+
     private func load() async {
-        guard response == nil else { return }
+        guard !cardsLoaded else { return }
         do {
-            let reply = try await api.get(AssistantResults.self, "assistant/runs/\(runId)/results")
+            let reply: AssistantResults
+            if let response {
+                reply = response
+            } else {
+                reply = try await api.get(AssistantResults.self, "assistant/runs/\(runId)/results")
+            }
             try Task.checkCancellation()
             response = reply
             problem = nil
@@ -927,14 +949,80 @@ private struct AssistantToolResults: View {
             // The server limits each card lookup to 60 media IDs.
             for offset in stride(from: 0, to: order.count, by: 60) {
                 let query = order.dropFirst(offset).prefix(60).map { URLQueryItem(name: "ids", value: String($0)) }
-                if let works = try? await api.get([Media].self, "assistant/media", query: query) {
+                if let works = try? await api.get([AssistantMediaCard].self, "assistant/media", query: query) {
                     guard !Task.isCancelled else { return }
                     for work in works { cards[work.id] = work }
                 }
             }
+            if !Task.isCancelled { cardsLoaded = true }
         } catch where !Task.isCancelled {
             problem = assistantError(error)
         } catch {}
+    }
+}
+
+private struct AssistantMediaCard: Decodable {
+    let id: Int
+    let title: String
+    let mediaType: String?
+    let coverPath: String?
+    let artist: String?
+    let pageCount: Int?
+    let duration: Int?
+
+    var kind: MediaKind? { mediaType.flatMap(MediaKind.init(rawValue:)) }
+
+    var caption: String? {
+        if let artist, !artist.isEmpty { return artist }
+        if kind == .manga, let pageCount, pageCount > 0 { return "\(pageCount) 页" }
+        if let duration, duration > 0 { return duration.clockTime }
+        return kind?.label
+    }
+}
+
+private struct AssistantImagePreview: Equatable {
+    let mediaID: Int
+    let pageIndex: Int
+}
+
+private struct AssistantPreviewImage: View {
+    let api: API
+    let preview: AssistantImagePreview
+    @State private var image: UIImage?
+    @State private var failed = false
+    @State private var retry = 0
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: .infinity, maxHeight: 360)
+                    .clipShape(RoundedRectangle(cornerRadius: HETheme.Radius.control))
+                    .accessibilityLabel("媒体库管家图片预览")
+            } else if failed {
+                Button("重新加载图片", systemImage: "arrow.clockwise") { retry += 1 }
+                    .font(.footnote)
+            } else {
+                ProgressView("加载图片预览…").font(.footnote)
+            }
+        }
+        .task(id: retry) {
+            failed = false
+            do {
+                let query = [URLQueryItem(name: "page_index", value: String(preview.pageIndex))]
+                let (data, response) = try await api.data("assistant/media/\(preview.mediaID)/preview", query: query)
+                guard response.mimeType?.hasPrefix("image/") == true else {
+                    throw ServerError("服务器未返回图片。")
+                }
+                let decoded = try await decodedImage(data, maxPixels: 1200)
+                try Task.checkCancellation()
+                image = decoded
+            } catch {
+                if !Task.isCancelled { failed = true }
+            }
+        }
     }
 }
 
@@ -979,6 +1067,13 @@ private struct AssistantToolResult: Decodable, Identifiable {
         return AssistantMediaReference(id: id, title: title, kind: fields["media_type"]?.string)
     }
 
+    var imagePreview: AssistantImagePreview? {
+        guard toolName == "get_media_preview",
+              let id = result["media_id"]?.integer, id > 0,
+              let type = result["media_type"]?.string, type == "image" || type == "manga" else { return nil }
+        return AssistantImagePreview(mediaID: id, pageIndex: max(0, result["page_index"]?.integer ?? 0))
+    }
+
     var summary: String? {
         if result["reason"]?.string == "tool_result_too_large" { return "工具结果超过显示上限。" }
         switch toolName {
@@ -988,7 +1083,7 @@ private struct AssistantToolResult: Decodable, Identifiable {
         case "recommend_media":
             return result["basis"]?.string
         case "get_media_preview":
-            return result["notice"]?.string
+            return imagePreview == nil ? result["notice"]?.string : nil
         default: return nil
         }
     }

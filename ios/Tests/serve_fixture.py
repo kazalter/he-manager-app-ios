@@ -873,6 +873,8 @@ def main(repo, frontend=None):
         downloads_pawchive = root / "downloads-pawchive"
         downloads_pawchive.mkdir(parents=True, exist_ok=True)
         bd2_root, l2d_root = seed_m5_galleries(root)
+        if live_models := os.environ.get("HE_FIXTURE_LIVE2D_MODELS"):
+            shutil.copytree(live_models, l2d_root, dirs_exist_ok=True)
         os.environ["HE_DATABASE_URL"] = f"sqlite:///{root / 'fixture.db'}"
         os.environ["HE_PAWCHIVE_ENABLED"] = os.environ.get("HE_FIXTURE_PAWCHIVE_ENABLED", "1")
         os.environ["HE_PAWCHIVE_DOWNLOAD_ROOT"] = str(downloads_pawchive)
@@ -999,7 +1001,44 @@ def main(repo, frontend=None):
                                        Mount("/", app)], lifespan=backend_lifespan)
         else:
             served = app
-        uvicorn.run(served, host="127.0.0.1", port=18642, access_log=False)
+        live2d_web = os.environ.get("HE_FIXTURE_LIVE2D_WEB")
+        assistant_preview = os.environ.get("HE_FIXTURE_ASSISTANT_PREVIEW") == "1"
+        if live2d_web or assistant_preview:
+            from starlette.responses import FileResponse, JSONResponse
+            from starlette.staticfiles import StaticFiles
+
+            api_app = served
+            web_app = StaticFiles(directory=live2d_web, html=True) if live2d_web else None
+            assistant_responses = {
+                "/assistant/status": {"enabled": True, "busy": False},
+                "/assistant/capabilities": {"read_tools": ["get_media_preview"], "proposal_tools": []},
+                "/assistant/sessions": {"items": [{"id": "fixture-assistant", "title": "Fixture Preview"}], "has_more": False},
+                "/assistant/sessions/fixture-assistant/messages": {
+                    "items": [{"id": "preview-message", "role": "assistant", "content": "Fixture image result",
+                               "run_id": "preview-run", "status": "completed"}], "has_more": False,
+                },
+                "/assistant/sessions/fixture-assistant/proposals": {"items": [], "has_more": False},
+                "/assistant/approvals": {"items": [], "has_more": False, "pending_count": 0},
+                "/assistant/runs/preview-run/results": {
+                    "items": [{"tool_call_id": "fixture-preview", "tool_name": "get_media_preview",
+                               "result": {"media_id": 3, "media_type": "image", "page_index": 0,
+                                          "title": "Fixture result card"}}], "truncated": False,
+                },
+                "/assistant/media": [{"id": 3, "title": "Fixture photograph", "media_type": "image", "cover_path": cover}],
+            }
+
+            async def served(scope, receive, send):
+                path = scope.get("path", "")
+                if web_app and path.startswith("/l2d/") and not path.startswith("/l2d/models/"):
+                    await web_app(dict(scope, root_path="/l2d"), receive, send)
+                elif assistant_preview and path in assistant_responses:
+                    await JSONResponse(assistant_responses[path])(scope, receive, send)
+                elif assistant_preview and path == "/assistant/media/3/preview":
+                    await FileResponse(picture, media_type="image/jpeg")(scope, receive, send)
+                else:
+                    await api_app(scope, receive, send)
+
+        uvicorn.run(served, host="127.0.0.1", port=int(os.environ.get("HE_FIXTURE_PORT", "18642")), access_log=False)
 
 
 if __name__ == "__main__":

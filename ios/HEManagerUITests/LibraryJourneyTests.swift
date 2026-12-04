@@ -1,7 +1,7 @@
 import XCTest
 
 final class LibraryJourneyTests: XCTestCase {
-    private let endpoint = "http://127.0.0.1:18642"
+    private let endpoint = ProcessInfo.processInfo.environment["HE_FIXTURE_ENDPOINT"] ?? "http://127.0.0.1:18642"
 
     @MainActor func testLibraryJourney() async throws {
         guard (try? await URLSession.shared.data(from: URL(string: endpoint + "/auth/status")!)) != nil else {
@@ -1024,6 +1024,51 @@ final class LibraryJourneyTests: XCTestCase {
         signOut(app)
     }
 
+    @MainActor func testAssistantResultShowsCoverAndImagePreview() async throws {
+        guard ProcessInfo.processInfo.environment["HE_TEST_ASSISTANT_PREVIEW"] == "1" else {
+            throw XCTSkip("Run the assistant preview fixture.")
+        }
+        let app = try await startFixture()
+        switchTab("更多", in: app)
+        tapMoreRow("媒体库管家", in: app)
+        XCTAssertTrue(app.staticTexts["Fixture photograph"].waitForExistence(timeout: 12))
+        let preview = app.images["媒体库管家图片预览"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 12))
+        keepScreenshot(app, name: "Assistant preview and cover")
+    }
+
+    @MainActor func testLive2DWebQualityAndGestures() async throws {
+        guard ProcessInfo.processInfo.environment["HE_TEST_LIVE2D_WEB"] == "1" else {
+            throw XCTSkip("Point the fixture at the web viewer and model files.")
+        }
+        for original in [true, false] {
+            let args = ["--measure-live2d"] + (original ? ["--original-live2d-quality"] : [])
+            let app = try await startFixture(extraArguments: args)
+            switchTab("更多", in: app)
+            popToMoreRoot(app)
+            tapMoreRow("碧蓝航线", in: app)
+            for id in ["tiancheng_3", "lafeiii_3"] {
+                let skin = element("live2d-model-\(id)", in: app)
+                XCTAssertTrue(skin.waitForExistence(timeout: 10))
+                skin.tap()
+                let timing = app.staticTexts["live2d-timing"]
+                XCTAssertTrue(timing.waitForExistence(timeout: 45))
+                if !original { XCTAssertTrue(timing.label.contains("2x · no MSAA")) }
+                let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.48))
+                let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.70, dy: 0.48))
+                start.press(forDuration: 0.12, thenDragTo: end)
+                let input = expectation(for: NSPredicate(format: "label CONTAINS %@", "触控到绘制"), evaluatedWith: timing)
+                await fulfillment(of: [input], timeout: 10)
+                let attachment = XCTAttachment(string: "\(id) \(original ? "original" : "optimized") \(timing.label)")
+                attachment.lifetime = .keepAlways
+                add(attachment)
+                app.buttons["返回"].firstMatch.tap()
+                XCTAssertTrue(element("live2d-gallery-view", in: app).waitForExistence(timeout: 8))
+            }
+            app.terminate()
+        }
+    }
+
     @MainActor func testServerConnectionAfterLibraryJourney() throws {
         guard let address = ProcessInfo.processInfo.environment["HE_LIVE_SERVER"] else {
             throw XCTSkip("指定 TEST_RUNNER_HE_LIVE_SERVER 可以只读检查实际服务器。")
@@ -1172,13 +1217,13 @@ final class LibraryJourneyTests: XCTestCase {
         signOut(app)
     }
 
-    @MainActor private func startFixture(readyMediaID: String? = "media-4") async throws -> XCUIApplication {
+    @MainActor private func startFixture(readyMediaID: String? = "media-4", extraArguments: [String] = []) async throws -> XCUIApplication {
         guard (try? await URLSession.shared.data(from: URL(string: endpoint + "/auth/status")!)) != nil else {
             throw XCTSkip("先运行 Tests/serve_fixture.py 以启动独立测试库。")
         }
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["-lastServer", endpoint, "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launchArguments = ["-lastServer", endpoint, "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"] + extraArguments
         app.launch()
         try enterFixture(app, username: "ios-fixture", readyMediaID: readyMediaID)
         return app
