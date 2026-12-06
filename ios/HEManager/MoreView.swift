@@ -47,7 +47,9 @@ struct MoreView: View {
                     }
                 }
                 Section("图鉴") {
-                    NavigationLink { BD2GalleryView() } label: { row("角色鉴赏", "figure.dance") }
+                    NavigationLink {
+                        WebTool(title: "BD2 动态", route: "/bd2-spine?embed=true", presentation: .bd2)
+                    } label: { row("BD2 动态", "figure.dance") }
                     NavigationLink { Live2DGalleryView() } label: { row("碧蓝航线", "water.waves") }
                 }
                 if session.account.isAdmin {

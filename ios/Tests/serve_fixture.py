@@ -726,14 +726,7 @@ def seed_m4_management(db, models):
 
 def seed_m5_galleries(root: Path):
     bd2_root = root / "bd2"
-    bd2_char = bd2_root / "spine" / "char" / "fixture_char_01"
-    bd2_char.mkdir(parents=True, exist_ok=True)
-    (bd2_char / "fixture_char_01.skel").write_bytes(b"FIXTURE_SPINE_SKEL")
-    (bd2_char / "fixture_char_01.atlas").write_text(
-        "fixture_char_01.png\nsize: 64, 64\nformat: RGBA8888\nfilter: Linear, Linear\nrepeat: none\n",
-        encoding="utf-8",
-    )
-    Image.new("RGBA", (64, 64), (112, 102, 179, 255)).save(bd2_char / "fixture_char_01.png")
+    seed_bd2_preview(bd2_root)
 
     l2d_root = root / "l2d-models"
     l2d_skin = l2d_root / "fixture_ship" / "fixture_ship_1"
@@ -748,6 +741,53 @@ def seed_m5_galleries(root: Path):
         encoding="utf-8",
     )
     return bd2_root, l2d_root
+
+
+def seed_bd2_preview(root: Path):
+    (root / "spine").mkdir(parents=True, exist_ok=True)
+    preview = root / "preview"
+    revision = "0000000000000001"
+    pose = "illust_dating999"
+    model = {
+        "skeleton": {"spine": "4.2.00", "width": 64, "height": 64},
+        "bones": [{"name": "root"}],
+        "slots": [{"name": "tile", "bone": "root", "attachment": "tile"}],
+        "skins": [{"name": "default", "attachments": {"tile": {"tile": {"width": 64, "height": 64}}}}],
+        "animations": {"idle": {"bones": {"root": {"rotate": [
+            {"time": 0, "value": 0}, {"time": 1, "value": 15}, {"time": 2, "value": 0},
+        ]}}}},
+    }
+
+    def write_model(directory, name, color):
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / f"{name}.json").write_text(json.dumps(model), encoding="utf-8")
+        (directory / f"{name}.atlas").write_text(
+            "tile.png\nsize:64,64\nfilter:Linear,Linear\npma:false\ntile\nbounds:0,0,64,64\n",
+            encoding="utf-8",
+        )
+        Image.new("RGBA", (64, 64), color).save(directory / "tile.png")
+
+    catalog = {}
+    for owner, kind, label, color in [
+        ("990001", "standing", "Fixture BD2: Blue", "#6677d1"),
+        ("990001", "cutscene", "Fixture BD2: Blue", "#a282dd"),
+        ("990002", "standing", "Fixture BD2: Green", "#54896d"),
+    ]:
+        write_model(preview / "release" / kind / owner / revision, "model", color)
+        catalog.setdefault(owner, {})[kind] = {
+            "revision": revision, "runtime": "4.2", "label": label, "skeleton": "model.json", "atlas": "model.atlas",
+        }
+    (preview / "release" / "catalog.json").write_text(
+        json.dumps({"schemaVersion": 1, "models": catalog}), encoding="utf-8",
+    )
+    (preview / "index.json").write_text(
+        json.dumps({"9900": {"englishName": "Fixture BD2", "datingIds": [pose]}}), encoding="utf-8",
+    )
+    write_model(preview / "guest" / pose, pose, "#c28350")
+    (preview / "guest" / f"{pose}.json").write_text(json.dumps({
+        "schemaVersion": 1, "sceneId": pose,
+        "scene": {"skeleton": pose, "groups": [{"id": 1, "animation": "idle", "tools": []}], "points": []},
+    }), encoding="utf-8")
 
 
 def seed_pawchive(db, models, admin_user_id: int):

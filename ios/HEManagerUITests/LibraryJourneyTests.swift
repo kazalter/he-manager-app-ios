@@ -1059,10 +1059,8 @@ final class LibraryJourneyTests: XCTestCase {
         popToMoreRoot(app)
 
         // 6. M5 Galleries (BD2 & Live2D)
-        tapMoreRow("角色鉴赏", in: app)
-        XCTAssertTrue(element("bd2-gallery-view", in: app).waitForExistence(timeout: 8))
-        XCTAssertTrue(element("bd2-asset-char:fixture_char_01", in: app).waitForExistence(timeout: 10))
-        keepScreenshot(app, name: "角色鉴赏")
+        tapMoreRow("BD2 动态", in: app)
+        XCTAssertTrue(app.navigationBars["BD2 动态"].waitForExistence(timeout: 8))
         popToMoreRoot(app)
 
         tapMoreRow("碧蓝航线", in: app)
@@ -1077,7 +1075,7 @@ final class LibraryJourneyTests: XCTestCase {
         switchTab("更多", in: app)
         popToMoreRoot(app)
 
-        for visible in ["创作者", "数据看板", "标签管理", "角色鉴赏", "碧蓝航线"] {
+        for visible in ["创作者", "数据看板", "标签管理", "BD2 动态", "碧蓝航线"] {
             XCTAssertTrue(scrollDownTo(app.buttons[visible].firstMatch, in: app, maxSwipes: 4) || scrollUpTo(app.buttons[visible].firstMatch, in: app, maxSwipes: 4),
                           "普通用户应能看到「\(visible)」")
         }
@@ -1086,6 +1084,45 @@ final class LibraryJourneyTests: XCTestCase {
             XCTAssertFalse(app.buttons[hidden].exists, "普通用户不应看到管理员入口「\(hidden)」")
         }
         signOut(app)
+    }
+
+    @MainActor func testBD2EmbeddedViewerKeepsStageAcrossFullscreen() async throws {
+        guard ProcessInfo.processInfo.environment["HE_TEST_BD2_WEB"] == "1" else {
+            throw XCTSkip("Run serve_fixture.py with the built BD2 web frontend.")
+        }
+        let app = try await startFixture()
+        switchTab("更多", in: app)
+        popToMoreRoot(app)
+        tapMoreRow("BD2 动态", in: app)
+        let browser = app.webViews.firstMatch
+        let controls = browser.descendants(matching: .any)
+        let stageFullscreen = browser.buttons["全屏"].firstMatch
+        XCTAssertTrue(stageFullscreen.waitForExistence(timeout: 25))
+        XCTAssertTrue(controls["角色立绘"].firstMatch.exists, browser.debugDescription)
+        let skill = controls["技能演出"].firstMatch
+        XCTAssertTrue(skill.exists, browser.debugDescription)
+        let guest = controls["有缘之客"].firstMatch
+        XCTAssertTrue(guest.exists, browser.debugDescription)
+        keepScreenshot(app, name: "BD2 内嵌角色预览")
+
+        skill.tap()
+        XCTAssertTrue(stageFullscreen.waitForExistence(timeout: 15))
+        guest.tap()
+        let guestCamera = controls["调整画面"].firstMatch
+        XCTAssertTrue(guestCamera.waitForExistence(timeout: 15))
+        XCTAssertTrue(stageFullscreen.waitForExistence(timeout: 15))
+        stageFullscreen.tap()
+        let exit = app.buttons["bd2-exit-fullscreen"]
+        XCTAssertTrue(exit.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.navigationBars["BD2 动态"].exists)
+        keepScreenshot(app, name: "BD2 内嵌全屏")
+        exit.tap()
+        XCTAssertTrue(app.navigationBars["BD2 动态"].waitForExistence(timeout: 8))
+        XCTAssertTrue(stageFullscreen.waitForExistence(timeout: 8))
+        XCTAssertTrue(guestCamera.exists)
+        XCTAssertTrue(browser.staticTexts["Fixture BD2"].firstMatch.exists)
+        popToMoreRoot(app)
+        XCTAssertFalse(browser.exists)
     }
 
     @MainActor func testAssistantResultShowsCoverAndImagePreview() async throws {

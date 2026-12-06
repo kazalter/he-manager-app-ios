@@ -2,309 +2,6 @@ import SwiftUI
 import UniformTypeIdentifiers
 import WebKit
 
-// MARK: - BD2
-
-private enum BD2Kind: String, CaseIterable, Decodable {
-    case char, cutscene, illust
-
-    var label: String {
-        switch self {
-        case .char: "角色立绘"
-        case .cutscene: "技能动画"
-        case .illust: "插画"
-        }
-    }
-}
-
-private struct BD2Asset: Decodable, Identifiable {
-    let id: String
-    let assetId: String
-    let kind: BD2Kind
-    let title: String
-    let skeletonUrl: String
-    let atlasUrl: String
-
-    // The server combines character and costume metadata into the display title.
-    private var titleParts: [String] { title.components(separatedBy: " - ") }
-
-    var character: String {
-        let index = titleParts.first == "Cutscene" || titleParts.first == "Illust" ? 1 : 0
-        return titleParts.dropFirst(index).first ?? title
-    }
-
-    var costume: String? {
-        let parts = titleParts
-        guard kind != .illust else { return nil }
-        let index = parts.first == "Cutscene" ? 2 : 1
-        let name = parts.dropFirst(index).joined(separator: " - ")
-        return name.isEmpty || name == assetId ? nil : name
-    }
-}
-
-private struct BD2AssetList: Decodable {
-    let root: String
-    let assets: [BD2Asset]
-}
-
-struct BD2GalleryView: View {
-    @EnvironmentObject private var shelf: Shelf
-    @State private var assets: [BD2Asset]?
-    @State private var root = ""
-    @State private var query = ""
-    @State private var kind: BD2Kind?
-    @State private var problem: String?
-    @State private var revision = 0
-    @State private var showingDownloads = false
-
-    private var filtered: [BD2Asset] {
-        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (assets ?? []).filter { asset in
-            (kind == nil || kind == asset.kind) &&
-            (term.isEmpty || asset.title.localizedStandardContains(term) || asset.id.localizedStandardContains(term))
-        }
-    }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            CharacterGallerySearch(query: $query, prompt: "搜索角色、服装或资源 ID", identifier: "bd2-search")
-            Picker("资源类型", selection: $kind) {
-                Text("全部").tag(nil as BD2Kind?)
-                ForEach(BD2Kind.allCases, id: \.self) { kind in
-                    Text(kind.label).tag(Optional(kind))
-                }
-            }
-            .pickerStyle(.segmented)
-            .padding([.horizontal, .bottom])
-
-            List {
-                if let problem {
-                    RetryView(message: problem) { revision += 1 }
-                } else if let assets {
-                    if assets.isEmpty {
-                        ContentUnavailableView("尚未配置角色鉴赏资源", systemImage: "figure.dance")
-                    } else if filtered.isEmpty {
-                        ContentUnavailableView("没有匹配的角色资源", systemImage: "magnifyingglass")
-                    } else {
-                        ForEach(filtered) { asset in
-                            NavigationLink {
-                                BD2SpinePlayerView(asset: asset)
-                            } label: {
-                                CharacterGalleryRow(title: asset.character, subtitle: asset.costume,
-                                                    id: asset.assetId, badge: asset.kind.label)
-                            }
-                            .accessibilityIdentifier("bd2-asset-\(asset.id)")
-                        }
-                    }
-                } else {
-                    ProgressView().frame(maxWidth: .infinity)
-                }
-            }
-            .listStyle(.plain)
-            .refreshable { await load() }
-        }
-        .accessibilityIdentifier("bd2-gallery-view")
-        .navigationTitle("角色鉴赏")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            if shelf.api.identity?.account.isAdmin == true {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { showingDownloads = true } label: {
-                        Label("资源下载", systemImage: "arrow.down.circle")
-                    }
-                }
-            }
-        }
-        .sheet(isPresented: $showingDownloads, onDismiss: { revision += 1 }) {
-            BD2DownloadSheet(root: root)
-        }
-        .task(id: revision) { await load() }
-    }
-
-    private func load() async {
-        do {
-            let response = try await shelf.api.get(BD2AssetList.self, "bd2/spine")
-            guard !Task.isCancelled else { return }
-            root = response.root
-            assets = response.assets
-            problem = nil
-        } catch {
-            guard !Task.isCancelled else { return }
-            if (error as? ServerError)?.status == 404 {
-                root = ""
-                assets = []
-                problem = nil
-            } else {
-                problem = error.localizedDescription
-            }
-        }
-    }
-}
-
-private struct BD2DownloadStatus: Decodable {
-    var status: String?
-    var step: String?
-    var target: String?
-    var pct: Int?
-    var mb: Double?
-    var speedMbS: Double?
-    var femaleDirs: Int?
-    var error: String?
-    var registerError: String?
-    var cancelRequested: Bool?
-
-    var active: Bool { ["checking", "cloning", "pulling"].contains(status ?? "") }
-    var label: String {
-        if active && cancelRequested == true { return "正在取消" }
-        switch status {
-        case "checking": return "正在检查"
-        case "cloning": return "正在下载"
-        case "pulling": return "正在更新"
-        case "done": return "已完成"
-        case "error": return "下载失败"
-        case "cancelled": return "已取消"
-        default: return "暂无下载任务"
-        }
-    }
-
-    var stepLabel: String? {
-        switch step {
-        case "checking": return "检测已有仓库…"
-        case "cloning": return "首次拉取（sparse-checkout）…"
-        case "fetching": return "拉取远端增量…"
-        case "merging": return "重置到远端分支…"
-        case "sparse_checkout": return "配置 sparse-checkout…"
-        case "checking_out": return "检出工作区…"
-        case "checking_out_all": return "全量检出工作区…"
-        case let other? where !other.isEmpty: return other
-        default: return nil
-        }
-    }
-
-    var transferSummary: String? {
-        guard active else { return nil }
-        var parts: [String] = []
-        if let mb, mb > 0 { parts.append(String(format: "%.1f MB", mb)) }
-        if let speedMbS, speedMbS > 0 { parts.append(String(format: "%.1f MB/s", speedMbS)) }
-        if let femaleDirs, femaleDirs > 0 { parts.append("\(femaleDirs) 个目录") }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
-    }
-}
-
-private struct BD2DownloadSheet: View {
-    let root: String
-    @EnvironmentObject private var shelf: Shelf
-    @Environment(\.dismiss) private var dismiss
-    @State private var target = ""
-    @State private var status: BD2DownloadStatus?
-    @State private var statusError: String?
-    @State private var actionError: String?
-    @State private var submitting = false
-    @State private var revision = 0
-
-    private var targetPath: String { target.trimmingCharacters(in: .whitespacesAndNewlines) }
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section("下载状态") {
-                    if let status {
-                        LabeledContent("状态", value: status.label)
-                        if status.active, let pct = status.pct {
-                            ProgressView(value: Double(min(100, max(0, pct))), total: 100) {
-                                Text(status.stepLabel ?? "当前阶段")
-                            } currentValueLabel: {
-                                Text("\(pct)%")
-                            }
-                        }
-                        if let summary = status.transferSummary {
-                            Text(summary).font(.footnote).foregroundStyle(.secondary).monospacedDigit()
-                        }
-                        if let path = status.target { Text(path).font(.footnote).textSelection(.enabled) }
-                        if let error = status.error ?? status.registerError {
-                            Text(error).font(.footnote).foregroundStyle(.red)
-                        }
-                    } else if statusError == nil {
-                        ProgressView()
-                    }
-                    if let statusError {
-                        RetryView(message: statusError) { revision += 1 }.buttonStyle(.borderless)
-                    }
-                }
-                Section("服务器目标目录") {
-                    TextField("输入服务器上的完整路径", text: $target)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .disabled(submitting || status?.active == true)
-                    if status?.active == true {
-                        Button("取消下载", role: .destructive) { Task { await submit(cancel: true) } }
-                            .disabled(submitting || status?.cancelRequested == true)
-                    } else {
-                        Button("开始下载") { Task { await submit(cancel: false) } }
-                            .disabled(submitting || targetPath.isEmpty)
-                    }
-                    if let actionError { Text(actionError).font(.footnote).foregroundStyle(.red) }
-                }
-            }
-            .navigationTitle("角色资源下载")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }.disabled(submitting)
-                }
-            }
-        }
-        .interactiveDismissDisabled(submitting)
-        .onAppear { if target.isEmpty { target = root } }
-        .task(id: revision) { await watchStatus() }
-    }
-
-    private func watchStatus() async {
-        do {
-            repeat {
-                let latest = try await shelf.api.get(BD2DownloadStatus.self, "bd2/spine/download/status")
-                try Task.checkCancellation()
-                status = latest
-                statusError = nil
-                if !latest.active { return }
-                try await Task.sleep(for: .seconds(2))
-            } while !Task.isCancelled
-        } catch {
-            if !Task.isCancelled { statusError = error.localizedDescription }
-        }
-    }
-
-    private func submit(cancel: Bool) async {
-        guard !submitting else { return }
-        submitting = true
-        defer { submitting = false }
-        actionError = nil
-        do {
-            if cancel {
-                _ = try await shelf.api.data("bd2/spine/download/cancel", method: "POST")
-                status?.cancelRequested = true
-            } else {
-                _ = try await shelf.api.data("bd2/spine/download", method: "POST", body: ["target_dir": targetPath])
-            }
-        } catch {
-            actionError = error.localizedDescription
-        }
-        revision += 1
-    }
-}
-
-private struct BD2SpinePlayerView: View {
-    let asset: BD2Asset
-
-    var body: some View {
-        CharacterPlayerView(
-            title: asset.costume.map { "\(asset.character) · \($0)" } ?? asset.character,
-            badge: asset.kind.label,
-            fullscreenIdentifier: "bd2-viewer-fullscreen",
-            source: .spine(skeleton: asset.skeletonUrl, atlas: asset.atlasUrl)
-        )
-    }
-}
-
 // MARK: - Live2D
 
 private struct Live2DModel: Decodable, Identifiable {
@@ -423,7 +120,7 @@ private struct Live2DPlayerView: View {
             }
         } else {
             CharacterPlayerView(title: model.name, badge: model.variant,
-                                fullscreenIdentifier: "live2d-viewer-fullscreen", source: .live2D(id: model.id),
+                                modelID: model.id,
                                 openNativeVersion: HELive2DRenderer.isAvailable ? { webComparison = false } : nil)
         }
     }
@@ -611,8 +308,7 @@ private struct CharacterGalleryBadge: View {
 private struct CharacterPlayerView: View {
     let title: String
     let badge: String?
-    let fullscreenIdentifier: String
-    let source: CharacterRenderer
+    let modelID: String
     var openNativeVersion: (() -> Void)?
     @EnvironmentObject private var shelf: Shelf
     @Environment(\.dismiss) private var dismiss
@@ -621,16 +317,12 @@ private struct CharacterPlayerView: View {
     @State private var showTiming = ProcessInfo.processInfo.arguments.contains("--measure-live2d")
     @State private var visible = false
     @State private var revision = 0
-    @State private var loops = true
-    @State private var hideEffectLayers = false
-    @State private var selectedAnimation: String?
-    @State private var selectedSkin: String?
 
     var body: some View {
         ZStack {
             Color(.systemBackground).ignoresSafeArea()
-            if visible, let session = shelf.api.identity, let url = source.destination(session) {
-                CharacterBrowser(url: url, session: session, store: shelf.webStore, source: source, playback: playback)
+            if visible, let session = shelf.api.identity, let url = URL(string: "/l2d/", relativeTo: session.webBase)?.absoluteURL {
+                CharacterBrowser(url: url, session: session, store: shelf.webStore, modelID: modelID, playback: playback)
                     .id(revision)
                     .ignoresSafeArea(.container, edges: fullscreen ? .all : [])
             }
@@ -674,7 +366,6 @@ private struct CharacterPlayerView: View {
                     .background(.regularMaterial, in: Circle())
                     Spacer()
                     HStack(spacing: 0) {
-                        spineControls
                         webComparisonMenu
                         reloadButton
                         fullscreenButton
@@ -688,16 +379,16 @@ private struct CharacterPlayerView: View {
             }
         }
         .background {
-            if !source.isSpine { Live2DNavigationGestures().allowsHitTesting(false) }
+            CharacterNavigationGestures().allowsHitTesting(false)
         }
-        .navigationBarBackButtonHidden(!source.isSpine)
+        .navigationBarBackButtonHidden()
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(fullscreen ? .hidden : .visible, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
         .statusBarHidden(fullscreen)
         .toolbar {
-            if !source.isSpine && !fullscreen {
+            if !fullscreen {
                 ToolbarItem(placement: .topBarLeading) {
                     Button { dismiss() } label: { Label("返回", systemImage: "chevron.backward") }
                 }
@@ -712,7 +403,6 @@ private struct CharacterPlayerView: View {
                 }
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
-                spineControls
                 webComparisonMenu
                 reloadButton
                 fullscreenButton
@@ -726,7 +416,6 @@ private struct CharacterPlayerView: View {
             visible = false
         }
         .task(id: showTiming) {
-            guard !source.isSpine else { return }
             guard showTiming else {
                 playback.stopWebTiming()
                 return
@@ -770,91 +459,20 @@ private struct CharacterPlayerView: View {
                   systemImage: fullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
                 .frame(minWidth: fullscreen ? 44 : nil, minHeight: fullscreen ? 44 : nil)
         }
-        .accessibilityIdentifier(fullscreenIdentifier)
-    }
-
-    @ViewBuilder private var spineControls: some View {
-        if case .ready(let animations, let skins) = playback.phase,
-           source.isSpine || !animations.isEmpty || !skins.isEmpty {
-            Menu {
-                if !animations.isEmpty {
-                    Picker("动画", selection: $selectedAnimation) {
-                        ForEach(animations, id: \.self) { Text($0).tag(Optional($0)) }
-                    }
-                    Toggle("循环播放", isOn: $loops)
-                }
-                if !skins.isEmpty {
-                    Picker("皮肤", selection: $selectedSkin) {
-                        ForEach(skins, id: \.self) { Text($0).tag(Optional($0)) }
-                    }
-                }
-                if source.isSpine {
-                    Toggle("隐藏特效层", isOn: $hideEffectLayers)
-                }
-            } label: {
-                Label("动画与皮肤", systemImage: "slider.horizontal.3")
-                    .frame(minWidth: fullscreen ? 44 : nil, minHeight: fullscreen ? 44 : nil)
-            }
-            .onChange(of: selectedAnimation) { _, name in
-                if let name { playback.play(name, loop: loops) }
-            }
-            .onChange(of: loops) { _, loop in
-                if let selectedAnimation { playback.play(selectedAnimation, loop: loop) }
-            }
-            .onChange(of: selectedSkin) { _, name in
-                if let name { playback.setSkin(name) }
-            }
-            .onChange(of: hideEffectLayers) { _, hide in
-                playback.setHideEffectLayers(hide)
-            }
-        }
+        .accessibilityIdentifier("live2d-viewer-fullscreen")
     }
 
     private func reload() {
-        selectedAnimation = nil
-        selectedSkin = nil
-        hideEffectLayers = false
         playback.phase = .loading
         playback.webTiming = nil
         revision += 1
     }
 }
 
-private enum CharacterRenderer {
-    case spine(skeleton: String, atlas: String)
-    case live2D(id: String)
-
-    func destination(_ session: LoginSession) -> URL? {
-        switch self {
-        case .spine(let skeleton, let atlas):
-            var route = URLComponents()
-            route.path = "/bd2-spine/embed"
-            route.queryItems = [URLQueryItem(name: "skeletonUrl", value: skeleton),
-                                URLQueryItem(name: "atlasUrl", value: atlas)]
-            var base = URLComponents(url: session.webBase, resolvingAgainstBaseURL: false)
-            base?.fragment = route.string
-            return base?.url
-        case .live2D:
-            // Live2dView.vue embeds this top-level renderer path.
-            return URL(string: "/l2d/", relativeTo: session.webBase)?.absoluteURL
-        }
-    }
-
-    var modelID: String {
-        if case .live2D(let id) = self { return id }
-        return ""
-    }
-
-    var isSpine: Bool {
-        if case .spine = self { return true }
-        return false
-    }
-}
-
 private final class CharacterPlayback: ObservableObject {
     enum Phase {
         case loading
-        case ready(animations: [String], skins: [String])
+        case ready
         case failed(String)
         case signIn
     }
@@ -875,20 +493,6 @@ private final class CharacterPlayback: ObservableObject {
         browser?.evaluateJavaScript("window.heMeasureLive2D?.(false)")
     }
 
-    @MainActor func play(_ name: String, loop: Bool) {
-        browser?.callAsyncJavaScript("window.playAnimation?.(name, loop)", arguments: ["name": name, "loop": loop],
-                                     in: nil, in: .page, completionHandler: nil)
-    }
-
-    @MainActor func setSkin(_ name: String) {
-        browser?.callAsyncJavaScript("window.setSkin?.(name)", arguments: ["name": name],
-                                     in: nil, in: .page, completionHandler: nil)
-    }
-
-    @MainActor func setHideEffectLayers(_ hide: Bool) {
-        browser?.callAsyncJavaScript("window.setHideEffectLayers?.(hide)", arguments: ["hide": hide],
-                                     in: nil, in: .page, completionHandler: nil)
-    }
 }
 
 // MARK: - WebGL renderer host
@@ -897,7 +501,7 @@ private struct CharacterBrowser: UIViewRepresentable {
     let url: URL
     let session: LoginSession
     let store: WKWebsiteDataStore
-    let source: CharacterRenderer
+    let modelID: String
     let playback: CharacterPlayback
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -910,7 +514,7 @@ private struct CharacterBrowser: UIViewRepresentable {
         // Match WebTool's account boundary for legacy deployments with separate API and Web ports.
         if let origin = Self.origin(url),
            let data = try? JSONSerialization.data(withJSONObject: [
-               origin, Self.path(url), session.webBase == session.base ? session.token : "", source.modelID,
+               origin, Self.path(url), session.webBase == session.base ? session.token : "", modelID,
                !ProcessInfo.processInfo.arguments.contains("--original-live2d-quality")
            ]),
            let args = String(data: data, encoding: .utf8) {
@@ -1003,7 +607,7 @@ private struct CharacterBrowser: UIViewRepresentable {
                   let type = body["type"] as? String else { return }
             switch type {
             case "ready":
-                setPhase(.ready(animations: body["animations"] as? [String] ?? [], skins: body["skins"] as? [String] ?? []), in: browser)
+                setPhase(.ready, in: browser)
             case "error":
                 setPhase(.failed(body["message"] as? String ?? "模型载入失败。"), in: browser)
             case "signIn":
@@ -1039,7 +643,7 @@ private struct CharacterBrowser: UIViewRepresentable {
 
         // Keep gesture coordinates in CSS points. Limit drawing-buffer pixels
         // before the hosted Pixi player reads DPR and creates its WebGL canvas.
-        const optimized = Boolean(modelID && preferSmoothness);
+        const optimized = preferSmoothness;
         if (optimized) {
             const density = Math.min(window.devicePixelRatio || 1, 2);
             Object.defineProperty(window, 'devicePixelRatio', { configurable: true, get: () => density });
@@ -1059,26 +663,6 @@ private struct CharacterBrowser: UIViewRepresentable {
             }
             contexts.clear();
         };
-
-        if (!modelID) {
-            // The Spine embed already exposes this host callback and window.playAnimation / window.setSkin.
-            window.Android = {
-                onPlayerSuccess: (animations, skins) => send({
-                    type: 'ready', animations: JSON.parse(animations), skins: JSON.parse(skins)
-                }),
-                onPlayerError: fail
-            };
-            window.addEventListener('load', () => {
-                // The SPA clears expired Web credentials while checking the current account.
-                const checkLogin = () => {
-                    if (!localStorage.getItem('he_manager_token')) {
-                        send(token ? { type: 'error', message: '网页会话已失效，请重新载入。' } : { type: 'signIn' });
-                    }
-                };
-                setTimeout(checkLogin, 6000);
-            }, { once: true });
-            return;
-        }
 
         let stopMeasurement;
         let measuredTiming = '';
@@ -1174,7 +758,7 @@ private struct CharacterBrowser: UIViewRepresentable {
 }
 
 // The navigation controller's content-wide swipe must not steal a character drag on iOS 26.
-struct Live2DNavigationGestures: UIViewControllerRepresentable {
+struct CharacterNavigationGestures: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> Controller { Controller() }
     func updateUIViewController(_ controller: Controller, context: Context) {}
     static func dismantleUIViewController(_ controller: Controller, coordinator: ()) { controller.restore() }

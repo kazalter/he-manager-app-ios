@@ -71,7 +71,7 @@ struct Live2DNativePlayer: View {
                     .allowsHitTesting(false)
             }
         }
-        .background(Live2DNavigationGestures().allowsHitTesting(false))
+        .background(CharacterNavigationGestures().allowsHitTesting(false))
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden()
