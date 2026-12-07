@@ -34,20 +34,11 @@ struct DiscoverView: View {
                                 NavigationLink {
                                     source.destination
                                 } label: {
-                                    VStack(alignment: .leading, spacing: 11) {
-                                        HStack {
-                                            Image("Source" + source.rawValue).resizable().scaledToFit().frame(width: 42, height: 32)
-                                            Spacer()
-                                            Image(systemName: "chevron.forward").font(.subheadline)
-                                        }
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(source.rawValue).font(.custom("Geist-Bold", size: 21, relativeTo: .title3))
-                                            Text(source.subtitle).font(.caption).opacity(0.86)
-                                        }
-                                    }.foregroundStyle(.white).padding(HETheme.Inset.card).frame(maxWidth: .infinity, alignment: .leading)
-                                        .background(source.color.gradient, in: RoundedRectangle(cornerRadius: HETheme.Radius.card, style: .continuous))
-                                }.buttonStyle(.plain).accessibilityLabel(source.rawValue + "，" + source.subtitle)
-                                    .accessibilityIdentifier("external-catalog-" + source.rawValue)
+                                    catalogCard(source)
+                                }
+                                .buttonStyle(HETactileButtonStyle(scale: 0.96))
+                                .accessibilityLabel(source.rawValue + "，" + source.subtitle)
+                                .accessibilityIdentifier("external-catalog-" + source.rawValue)
                             }
                         }
                         VStack(alignment: .leading, spacing: 10) {
@@ -77,6 +68,47 @@ struct DiscoverView: View {
                 }
             }
         }
+    }
+
+    private func catalogCard(_ source: Catalog) -> some View {
+        let shape = RoundedRectangle(cornerRadius: HETheme.Radius.card, style: .continuous)
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Image("Source" + source.rawValue)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 42, height: 32)
+                Spacer()
+                Image(systemName: "arrow.up.right")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.white.opacity(0.82))
+                    .frame(width: 26, height: 26)
+                    .background(.white.opacity(0.14), in: Circle())
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(source.rawValue)
+                    .font(.custom("Geist-Bold", size: 21, relativeTo: .title3))
+                Text(source.subtitle)
+                    .font(.caption.weight(.medium))
+                    .opacity(0.86)
+            }
+        }
+        .foregroundStyle(.white)
+        .padding(HETheme.Inset.card)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            ZStack {
+                Rectangle().fill(source.color.gradient)
+                RadialGradient(
+                    colors: [.white.opacity(0.18), .clear],
+                    center: .topTrailing,
+                    startRadius: 4,
+                    endRadius: 120
+                )
+            }
+        }
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(.white.opacity(0.16), lineWidth: 0.6))
     }
 }
 
@@ -152,32 +184,49 @@ private struct SyncedFavorites: View {
 struct ExternalCover: View {
     let work: ExternalWork
     var maxPixels: Int = 240
-    @EnvironmentObject private var shelf: Shelf
+    @Environment(\.shelfStore) private var shelf
     @State private var image: UIImage?
+
+    private var cacheKey: NSString {
+        "external-cover/\(work.id)/\(work.coverUrl ?? "")/\(maxPixels)" as NSString
+    }
+
+    private var resolvedImage: UIImage? {
+        image ?? shelf?.covers.object(forKey: cacheKey)
+    }
+
     var body: some View {
-        ZStack {
-            Color.heAccent.opacity(0.12)
-            if let image {
-                GeometryReader { proxy in
-                    Image(uiImage: image)
+        Color.clear
+            .overlay {
+                if let resolvedImage {
+                    Image(uiImage: resolvedImage)
                         .resizable()
                         .scaledToFill()
-                        .frame(width: proxy.size.width, height: proxy.size.height)
-                        .clipped()
+                } else {
+                    Color.heAccent.opacity(0.12)
+                        .overlay {
+                            Image(systemName: "rectangle.stack")
+                                .foregroundStyle(Color.heAccent.opacity(0.75))
+                        }
                 }
-            } else {
-                Image(systemName: "rectangle.stack").foregroundStyle(Color.heAccent)
             }
-        }.task(id: "\(work.id)/\(work.coverUrl ?? "")/\(maxPixels)") {
-            let key = "external-cover/\(work.id)/\(work.coverUrl ?? "")/\(maxPixels)" as NSString
-            image = shelf.covers.object(forKey: key)
-            guard image == nil, work.coverUrl != nil,
-                  let bytes = try? await shelf.api.data("external/favorites/\(work.id)/cover").0,
-                  let result = try? await decodedImage(bytes, maxPixels: maxPixels),
-                  !Task.isCancelled else { return }
-            shelf.covers.setObject(result, forKey: key, cost: Int(result.size.width * result.size.height) * 4)
-            image = result
-        }
+            .clipped()
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .task(id: "\(work.id)/\(work.coverUrl ?? "")/\(maxPixels)") {
+                guard let shelf else { return }
+                let key = cacheKey
+                if let cached = shelf.covers.object(forKey: key) {
+                    image = cached
+                    return
+                }
+                guard work.coverUrl != nil,
+                      let bytes = try? await shelf.api.thumbnailData("external/favorites/\(work.id)/cover"),
+                      let result = try? await decodedImage(bytes, maxPixels: maxPixels),
+                      !Task.isCancelled else { return }
+                shelf.covers.setObject(result, forKey: key, cost: Int(result.size.width * result.size.height) * 4)
+                image = result
+            }
     }
 }
 
@@ -246,7 +295,14 @@ private struct RandomShelf: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HESectionHeader(title: "随机漫游") {
-                Button { seed = Int.random(in: 1...999_999) } label: { Label("换一批", systemImage: "shuffle") }.font(.subheadline)
+                Button {
+                    HEHaptics.light()
+                    seed = Int.random(in: 1...999_999)
+                } label: {
+                    Label("换一批", systemImage: "shuffle")
+                        .font(.subheadline.weight(.medium))
+                        .symbolEffect(.bounce, value: seed)
+                }
             }
             if let message { RetryView(message: message) { seed += 1 } }
             else if busy { ProgressView().frame(maxWidth: .infinity) }
@@ -254,8 +310,9 @@ private struct RandomShelf: View {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 142), spacing: 12)], alignment: .leading, spacing: 16) {
                 ForEach(works) { item in
                     NavigationLink { MediaDetail(id: item.id, neighbors: works) } label: {
-                        GalleryTile(item: item, list: false)
-                    }.buttonStyle(.plain)
+                        GalleryTile(item: item, list: false, resolution: .grid).equatable()
+                    }
+                    .buttonStyle(HETactileButtonStyle(scale: 0.97))
                 }
             }
         }.task(id: seed) {

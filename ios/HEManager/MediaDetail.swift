@@ -162,6 +162,11 @@ final class MediaFeedSession: ObservableObject {
         items[max(0, min(index, items.count - 1))]
     }
 
+    func updateFavorite(mediaID: Int, favorite: Bool) {
+        guard let idx = items.firstIndex(where: { $0.id == mediaID }) else { return }
+        items[idx].favorite = favorite
+    }
+
     func positionText(for localIndex: Int) -> String? {
         guard items.indices.contains(localIndex) else { return nil }
         if let context, context.filter.kind?.rawValue == mediaType {
@@ -326,6 +331,7 @@ struct MediaDetail: View {
                     VStack(alignment: .leading, spacing: HETheme.Space.section) {
                         heading(record)
                         primaryActions(record.media)
+                        quickStatsStrip(record)
                         if let message { Text(message).font(.callout).foregroundStyle(.red) }
                         if let notice { Text(notice).font(.callout).foregroundStyle(.secondary) }
                         metadata(record)
@@ -377,14 +383,44 @@ struct MediaDetail: View {
 
     private func heading(_ record: MediaDetailRecord) -> some View {
         let item = record.media
+        let shape = RoundedRectangle(cornerRadius: HETheme.Radius.hero, style: .continuous)
         return ZStack(alignment: .bottomLeading) {
-            Cover(name: item.coverPath, kind: item.kind)
-            LinearGradient(colors: [.clear, .black.opacity(0.20), .black.opacity(0.88)],
-                           startPoint: .top, endPoint: .bottom)
-            VStack(alignment: .leading, spacing: 8) {
-                Label(item.kind?.label ?? item.mediaType, systemImage: item.kind?.icon ?? "rectangle.stack")
-                    .font(.caption.weight(.bold))
-                Text(item.title).font(.title.bold()).textSelection(.enabled)
+            Cover(name: item.coverPath, kind: item.kind, resolution: .hero)
+            LinearGradient(
+                stops: [
+                    .init(color: .black.opacity(0.06), location: 0.0),
+                    .init(color: .black.opacity(0.28), location: 0.45),
+                    .init(color: .black.opacity(0.90), location: 1.0)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            VStack(alignment: .leading, spacing: 9) {
+                HStack(spacing: 6) {
+                    Label(item.kind?.label ?? item.mediaType, systemImage: item.kind?.icon ?? "rectangle.stack")
+                        .font(.caption.weight(.bold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Color.black.opacity(0.45), in: Capsule())
+                        .overlay(Capsule().strokeBorder(.white.opacity(0.20), lineWidth: 0.5))
+                    if item.rating > 0 {
+                        HStack(spacing: 3) {
+                            Image(systemName: "star.fill")
+                                .foregroundStyle(HETheme.star)
+                            Text("\(item.rating)")
+                                .monospacedDigit()
+                        }
+                        .font(.caption.weight(.bold))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(Color.black.opacity(0.45), in: Capsule())
+                        .overlay(Capsule().strokeBorder(.white.opacity(0.20), lineWidth: 0.5))
+                    }
+                }
+                Text(item.title)
+                    .font(.title2.bold())
+                    .textSelection(.enabled)
+                    .shadow(color: .black.opacity(0.38), radius: 3, y: 1)
                 if let artist = item.artist, !artist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     NavigationLink {
                         CreatorWorks(artist: artist, source: item.sourceSite, sourceURL: record.sourceLink)
@@ -395,26 +431,86 @@ struct MediaDetail: View {
                         }
                         .font(.subheadline.weight(.semibold))
                         .padding(.horizontal, 11).padding(.vertical, 7)
-                        .background(.black.opacity(0.35), in: Capsule())
-                    }.buttonStyle(.plain)
+                        .background(Color.black.opacity(0.44), in: Capsule())
+                        .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
+                    }
+                    .buttonStyle(HETactileButtonStyle(scale: 0.96))
                 }
             }.foregroundStyle(.white).padding(18)
-        }.frame(minHeight: 242).clipShape(RoundedRectangle(cornerRadius: HETheme.Radius.hero, style: .continuous))
+        }
+        .frame(minHeight: 256)
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(.white.opacity(0.14), lineWidth: 0.6))
     }
 
     private func primaryActions(_ item: Media) -> some View {
-        HStack {
+        HStack(spacing: 10) {
             Button {
+                HEHaptics.light()
                 openViewer(item, startPage: nil)
             } label: {
-                Label(action(item), systemImage: item.kind == .manga ? "book" : item.kind == .image ? "photo" : "play.fill")
-                    .fontWeight(.semibold).frame(maxWidth: .infinity).padding(.vertical, 5)
-            }.buttonStyle(.borderedProminent).disabled(item.kind == nil || saving).accessibilityIdentifier("openMedia")
-                .transaction { $0.animation = nil }
-            Button { Task { await update(["favorite": !item.favorite]) } } label: {
-                Image(systemName: item.favorite ? "heart.fill" : "heart").frame(width: 30, height: 30)
-            }.buttonStyle(.bordered).disabled(saving).accessibilityIdentifier("favorite")
-                .accessibilityLabel(item.favorite ? "取消收藏" : "加入收藏")
+                Label(action(item), systemImage: item.kind == .manga ? "book.fill" : item.kind == .image ? "photo.fill" : "play.fill")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(HEProminentButtonStyle())
+            .disabled(item.kind == nil || saving)
+            .accessibilityIdentifier("openMedia")
+            .transaction { $0.animation = nil }
+
+            Button {
+                HEHaptics.medium()
+                Task { await update(["favorite": !item.favorite]) }
+            } label: {
+                Image(systemName: item.favorite ? "heart.fill" : "heart")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(item.favorite ? HETheme.rose : .primary)
+                    .symbolEffect(.bounce, value: item.favorite)
+                    .frame(width: 52, height: 48)
+                    .background(
+                        RoundedRectangle(cornerRadius: HETheme.Radius.field, style: .continuous)
+                            .fill(item.favorite ? HETheme.rose.opacity(0.14) : HETheme.card)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: HETheme.Radius.field, style: .continuous)
+                            .strokeBorder(item.favorite ? HETheme.rose.opacity(0.38) : HETheme.border, lineWidth: 0.7)
+                    )
+            }
+            .buttonStyle(HETactileButtonStyle(scale: 0.92))
+            .disabled(saving)
+            .accessibilityIdentifier("favorite")
+            .accessibilityLabel(item.favorite ? "取消收藏" : "加入收藏")
+        }
+    }
+
+    @ViewBuilder
+    private func quickStatsStrip(_ record: MediaDetailRecord) -> some View {
+        let item = record.media
+        let pills: [(icon: String, label: String)] = {
+            var out: [(String, String)] = []
+            if let count = item.pageCount, count > 0 { out.append(("book.pages", "\(count) 页")) }
+            if let seconds = item.duration, seconds > 0 { out.append(("clock", seconds.clockTime)) }
+            if let w = record.width, let h = record.height, w > 0, h > 0 { out.append(("viewfinder", "\(w)×\(h)")) }
+            if item.fileSize > 0 { out.append(("internaldrive", ByteCountFormatter.string(fromByteCount: item.fileSize, countStyle: .file))) }
+            if let ext = record.fileExtension, !ext.isEmpty, ext != ".dir" {
+                out.append(("doc", formatLabel(ext)))
+            }
+            return out
+        }()
+        if !pills.isEmpty {
+            ScrollView(.horizontal) {
+                HStack(spacing: 8) {
+                    ForEach(Array(pills.enumerated()), id: \.offset) { _, pill in
+                        Label(pill.label, systemImage: pill.icon)
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 7)
+                            .heSurface(radius: HETheme.Radius.control)
+                    }
+                }
+            }
+            .scrollIndicators(.hidden)
         }
     }
 
@@ -493,12 +589,21 @@ struct MediaDetail: View {
             HESectionHeader(title: "标签", subtitle: "\(tags.count)")
             TagFlow {
                 ForEach(tags) { tag in
-                    Text(tag.label).font(.caption.weight(.medium))
-                        .padding(.horizontal, 10).padding(.vertical, 6)
-                        .background(HETheme.fill, in: Capsule())
+                    HETag(text: tag.label, tint: tagTint(tag.namespace))
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
         }.heCard()
+    }
+
+    private func tagTint(_ namespace: String?) -> Color {
+        switch namespace?.lowercased() {
+        case "artist": return .heAccent
+        case "character": return HETheme.rose
+        case "parody": return .blue
+        case "circle": return .teal
+        case "language": return .orange
+        default: return .secondary
+        }
     }
 
     @ViewBuilder
@@ -818,49 +923,50 @@ private struct MangaPageThumbCell: View {
     private var image: UIImage? { loaded ?? shelf?.covers.object(forKey: cacheKey) }
 
     var body: some View {
-        ZStack(alignment: .bottomTrailing) {
-            HETheme.fill
-            if let image {
-                GeometryReader { bounds in
+        let shape = RoundedRectangle(cornerRadius: HETheme.Radius.thumbnail, style: .continuous)
+        Color.clear
+            .overlay {
+                if let image {
                     Image(uiImage: image)
                         .resizable()
                         .scaledToFill()
-                        .frame(width: bounds.size.width, height: bounds.size.height)
-                        .clipped()
+                } else {
+                    HETheme.fill
+                        .overlay {
+                            Image(systemName: "photo")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                 }
-            } else {
-                Image(systemName: "photo")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            Text("\(pageIndex + 1)")
-                .font(.caption2.weight(.bold).monospacedDigit())
-                .foregroundStyle(.white)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(.black.opacity(0.65), in: Capsule())
-                .padding(5)
-        }
-        .aspectRatio(0.72, contentMode: .fit)
-        .clipShape(RoundedRectangle(cornerRadius: HETheme.Radius.thumbnail, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: HETheme.Radius.thumbnail, style: .continuous)
-                .strokeBorder(isCurrent ? Color.heAccent : Color.clear, lineWidth: 2)
-        )
-        .contentShape(RoundedRectangle(cornerRadius: HETheme.Radius.thumbnail, style: .continuous))
-        .task(id: "\(mediaID)/\(pageIndex)") {
-            guard let shelf, image == nil else { return }
-            let key = cacheKey
-            guard let bytes = try? await shelf.api.data(
-                "mobile/manga/\(mediaID)/page/\(pageIndex)",
-                query: [.init(name: "thumbnail", value: "true")]
-            ).0,
-                  let decoded = try? await decodedImage(bytes, maxPixels: 320),
-                  !Task.isCancelled else { return }
-            shelf.covers.setObject(decoded, forKey: key, cost: Int(decoded.size.width * decoded.size.height) * 4)
-            loaded = decoded
-        }
+            .clipped()
+            .overlay(alignment: .bottomTrailing) {
+                Text("\(pageIndex + 1)")
+                    .font(.caption2.weight(.bold).monospacedDigit())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(.black.opacity(0.65), in: Capsule())
+                    .padding(5)
+            }
+            .aspectRatio(0.72, contentMode: .fit)
+            .clipShape(shape)
+            .overlay(
+                shape.strokeBorder(isCurrent ? Color.heAccent : HETheme.border, lineWidth: isCurrent ? 2 : 0.5)
+            )
+            .contentShape(shape)
+            .task(id: "\(mediaID)/\(pageIndex)") {
+                guard let shelf, image == nil else { return }
+                let key = cacheKey
+                guard let bytes = try? await shelf.api.thumbnailData(
+                    "mobile/manga/\(mediaID)/page/\(pageIndex)",
+                    query: [.init(name: "thumbnail", value: "true")]
+                ),
+                      let decoded = try? await decodedImage(bytes, maxPixels: 320),
+                      !Task.isCancelled else { return }
+                shelf.covers.setObject(decoded, forKey: key, cost: Int(decoded.size.width * decoded.size.height) * 4)
+                loaded = decoded
+            }
     }
 }
 
@@ -920,6 +1026,7 @@ private struct MediaStage: View {
     @AppStorage("imageReadAsStrip") private var imageStrip = false
     @StateObject private var motion = StageMotion()
     @State private var chromeVisible = false
+    @State private var stageLocked = false
     @State private var imageZoomed = false
     @State private var stageSafeInsets = Self.currentWindowSafeInsets()
     @State private var mangaOverrideInitialPage: Int?
@@ -942,10 +1049,11 @@ private struct MediaStage: View {
     private var current: Media { session.current }
 
     private var canPullDownToDismiss: Bool {
+        guard !stageLocked else { return false }
         switch current.kind {
-        case .video: !orientation.isLandscape
-        case .image: !imageZoomed && !imageStrip
-        default: false
+        case .video: return !orientation.isLandscape
+        case .image: return !imageZoomed && !imageStrip
+        default: return false
         }
     }
 
@@ -974,6 +1082,7 @@ private struct MediaStage: View {
                                 EdgeBackSwipeZone(onDrag: edgeDragChanged, onEnd: edgeDragEnded)
                                     .frame(width: 24)
                                     .padding(.vertical, 92)
+                                    .allowsHitTesting(!stageLocked)
                             }
                             .simultaneousGesture(pullDownGesture, including: canPullDownToDismiss ? .all : .subviews)
                     }
@@ -1033,15 +1142,27 @@ private struct MediaStage: View {
     private func immersiveContent(safeInsets: EdgeInsets) -> some View {
         switch current.kind {
         case .video:
-            HorizontalPager(ids: session.items.map(\.id), index: $session.index, accessibilityID: "videoPager") { idx in
+            HorizontalPager(
+                ids: session.items.map(\.id),
+                index: $session.index,
+                accessibilityID: "videoPager",
+                scrollEnabled: !stageLocked
+            ) { idx in
                 PlayerView(
                     media: session.items[idx],
                     isActive: idx == session.index,
                     positionText: session.positionText(for: idx),
                     safeInsets: safeInsets,
+                    playlistItems: session.items,
+                    playlistIndex: session.index,
+                    hasMorePlaylist: session.hasMoreAfter,
+                    loadingMorePlaylist: session.loadingAfter,
                     onClose: dismissStage,
                     onChromeChange: { visible in
                         if idx == session.index { chromeVisible = visible }
+                    },
+                    onLockChange: { locked in
+                        if idx == session.index { stageLocked = locked }
                     },
                     onVideoEnded: { order in
                         guard idx == session.index, session.items.count > 1 else { return }
@@ -1060,6 +1181,18 @@ private struct MediaStage: View {
                                 }
                             }
                         }
+                    },
+                    onSelectPlaylistIndex: { target in
+                        guard session.items.indices.contains(target) else { return }
+                        withAnimation(.easeInOut(duration: 0.26)) {
+                            session.index = target
+                        }
+                    },
+                    onLoadMorePlaylist: {
+                        Task { await session.loadAfterChunk(api: shelf.api) }
+                    },
+                    onFavoriteChanged: { favorited in
+                        session.updateFavorite(mediaID: session.items[idx].id, favorite: favorited)
                     }
                 )
             }
@@ -1364,11 +1497,13 @@ struct HorizontalPager<ID: Hashable, Page: View>: UIViewControllerRepresentable 
     let ids: [ID]
     @Binding var index: Int
     let accessibilityID: String
+    var scrollEnabled: Bool = true
     @ViewBuilder let makePage: (Int) -> Page
 
     func makeUIViewController(context: Context) -> PagerViewController {
         let pager = PagerViewController()
         pager.view.accessibilityIdentifier = accessibilityID
+        pager.setScrollEnabled(scrollEnabled)
         pager.update(
             ids: ids,
             index: index,
@@ -1383,6 +1518,7 @@ struct HorizontalPager<ID: Hashable, Page: View>: UIViewControllerRepresentable 
         if pager.view.accessibilityIdentifier != accessibilityID {
             pager.view.accessibilityIdentifier = accessibilityID
         }
+        pager.setScrollEnabled(scrollEnabled)
         pager.update(
             ids: ids,
             index: index,
@@ -1432,6 +1568,12 @@ struct HorizontalPager<ID: Hashable, Page: View>: UIViewControllerRepresentable 
             scrollView.bounces = true
             scrollView.delegate = self
             view.addSubview(scrollView)
+        }
+
+        func setScrollEnabled(_ enabled: Bool) {
+            if scrollView.isScrollEnabled != enabled {
+                scrollView.isScrollEnabled = enabled
+            }
         }
 
         override func viewDidLayoutSubviews() {

@@ -89,12 +89,28 @@ private struct RestoreSessionView: View {
     @State private var retry = 0
 
     var body: some View {
-        VStack(spacing: 16) {
+        VStack(spacing: 18) {
             if let problem {
                 RetryView(message: problem) { retry += 1 }
                 Button("更换服务器") { connection.disconnect() }
+                    .font(.subheadline.weight(.medium))
             } else {
-                ProgressView("正在验证登录状态…")
+                VStack(spacing: 16) {
+                    Image("Brand")
+                        .resizable()
+                        .frame(width: 58, height: 58)
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(HETheme.border, lineWidth: 0.8)
+                        )
+                    ProgressView("正在验证登录状态…")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(24)
+                .heCard(padding: 24, radius: HETheme.Radius.hero)
+                .frame(maxWidth: 280)
             }
         }
         .padding()
@@ -127,16 +143,26 @@ struct SignInView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
                 WelcomeSleeve(subtitle: verified == nil ? "连接你的媒体库" : bootstrap ? "创建第一个管理员账号" : "登录你的媒体库")
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 14) {
                     if let verified {
-                        Label(verified.absoluteString, systemImage: "server.rack").font(.subheadline).foregroundStyle(.secondary)
-                        Button("更换服务器") {
-                            self.verified = nil
-                            username = ""
-                            password = ""
-                            problem = nil
-                            bootstrap = false
-                        }.font(.subheadline)
+                        HStack(spacing: 8) {
+                            Label(verified.absoluteString, systemImage: "server.rack")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            Spacer()
+                            Button("更换服务器") {
+                                HEHaptics.light()
+                                withAnimation(HETheme.Motion.smooth) {
+                                    self.verified = nil
+                                    username = ""
+                                    password = ""
+                                    problem = nil
+                                    bootstrap = false
+                                }
+                            }
+                            .font(.caption.weight(.semibold))
+                        }
                         TextField("用户名", text: $username).textContentType(.username)
                             .accessibilityIdentifier("username").fieldStyle()
                         SecureField(bootstrap ? "密码（至少 10 位）" : "密码", text: $password)
@@ -147,15 +173,28 @@ struct SignInView: View {
                         TextField("http://服务器地址:8011", text: $address)
                             .keyboardType(.URL).textContentType(.URL).accessibilityIdentifier("address").fieldStyle().onSubmit { submit() }
                     }
-                    if let problem { Text(problem).font(.callout).foregroundStyle(.red).accessibilityIdentifier("problem") }
+                    if let problem {
+                        Label(problem, systemImage: "exclamationmark.circle.fill")
+                            .font(.callout)
+                            .foregroundStyle(.red)
+                            .accessibilityIdentifier("problem")
+                            .transition(.opacity.combined(with: .move(edge: .top)))
+                    }
                     Button(action: submit) {
-                        HStack {
+                        HStack(spacing: 8) {
                             if busy { ProgressView().tint(.white) }
-                            Text(verified == nil ? "连接服务器" : bootstrap ? "创建并登录" : "登录").fontWeight(.semibold)
-                        }.frame(maxWidth: .infinity).padding(.vertical, 7)
-                    }.buttonStyle(.borderedProminent).disabled(busy || (verified != nil && (trimmedUsername.isEmpty || password.isEmpty)))
-                        .accessibilityIdentifier("submit")
-                }.disabled(busy)
+                            Text(verified == nil ? "连接服务器" : bootstrap ? "创建并登录" : "登录")
+                                .font(.headline)
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(HEProminentButtonStyle())
+                    .disabled(busy || (verified != nil && (trimmedUsername.isEmpty || password.isEmpty)))
+                    .accessibilityIdentifier("submit")
+                }
+                .heCard(padding: 18, radius: HETheme.Radius.hero)
+                .disabled(busy)
+                .animation(HETheme.Motion.smooth, value: verified != nil)
             }.frame(maxWidth: 430).padding(.horizontal, 20).padding(.top, 32).padding(.bottom, 24)
             .frame(maxWidth: .infinity)
         }.background(HETheme.page).scrollDismissesKeyboard(.interactively)
@@ -210,6 +249,10 @@ private extension View {
     func fieldStyle() -> some View {
         textInputAutocapitalization(.never).autocorrectionDisabled().padding(.horizontal, 14)
             .frame(minHeight: 48)
-            .background(HETheme.card, in: RoundedRectangle(cornerRadius: HETheme.Radius.field, style: .continuous))
+            .background(HETheme.inset, in: RoundedRectangle(cornerRadius: HETheme.Radius.field, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: HETheme.Radius.field, style: .continuous)
+                    .strokeBorder(HETheme.border, lineWidth: 0.6)
+            )
     }
 }

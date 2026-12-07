@@ -7,16 +7,21 @@ struct MoreView: View {
     @AppStorage("appearance") private var appearance = "system"
     @State private var confirm = false
 
-    /// Row icon in a tinted rounded tile, so every entry lines up and reads as one group.
-    private func row(_ title: String, _ icon: String) -> some View {
+    /// Row icon in a semantic tinted rounded tile so every section has crisp visual rhythm.
+    private func row(_ title: String, _ icon: String, tint: Color = Color.heAccent) -> some View {
         Label {
             Text(title)
+                .font(.body)
         } icon: {
             Image(systemName: icon)
                 .font(.footnote.weight(.semibold))
-                .foregroundStyle(Color.heAccent)
+                .foregroundStyle(tint)
                 .frame(width: 30, height: 30)
-                .background(Color.heAccent.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(tint.opacity(0.22), lineWidth: 0.5)
+                )
         }
     }
 
@@ -26,38 +31,53 @@ struct MoreView: View {
                 Section {
                     LibraryBanner(title: session.account.username, subtitle: session.account.isAdmin ? "管理员" : "个人账号", emblem: "person.crop.circle")
                         .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
-                    HStack {
+                    HStack(spacing: 10) {
+                        Circle()
+                            .fill(.green)
+                            .frame(width: 8, height: 8)
+                            .accessibilityHidden(true)
                         Label(session.base.absoluteString, systemImage: "server.rack")
-                            .font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .textSelection(.enabled)
                         Spacer()
-                        Button { confirm = true } label: { Image(systemName: "rectangle.portrait.and.arrow.right").frame(width: 44, height: 44) }
-                            .buttonStyle(.borderless).accessibilityLabel("退出登录")
+                        Button {
+                            HEHaptics.light()
+                            confirm = true
+                        } label: {
+                            Image(systemName: "rectangle.portrait.and.arrow.right")
+                                .foregroundStyle(.secondary)
+                                .frame(width: 40, height: 40)
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("退出登录")
                     }
                 }
                 Section("我的媒体库") {
-                    NavigationLink { CreatorsView() } label: { row("创作者", "person.2") }
+                    NavigationLink { CreatorsView() } label: { row("创作者", "person.2", tint: .indigo) }
                     NavigationLink {
                         StatsDashboardView { shelf.openLibrary(with: $0) }
-                    } label: { row("数据看板", "chart.bar.xaxis") }
+                    } label: { row("数据看板", "chart.bar.xaxis", tint: .blue) }
                     NavigationLink {
                         TagsManagementView { shelf.openLibrary(with: $0) }
-                    } label: { row("标签管理", "tag") }
+                    } label: { row("标签管理", "tag", tint: .teal) }
                     if session.account.isAdmin {
-                        NavigationLink { DownloadCenterView() } label: { row("下载任务", "arrow.down.circle") }
+                        NavigationLink { DownloadCenterView() } label: { row("下载任务", "arrow.down.circle", tint: .cyan) }
                     }
                 }
                 Section("图鉴") {
                     NavigationLink {
                         WebTool(title: "BD2 动态", route: "/bd2-spine?embed=true", presentation: .bd2)
-                    } label: { row("BD2 动态", "figure.dance") }
-                    NavigationLink { Live2DGalleryView() } label: { row("碧蓝航线", "water.waves") }
+                    } label: { row("BD2 动态", "figure.dance", tint: .pink) }
+                    NavigationLink { Live2DGalleryView() } label: { row("碧蓝航线", "water.waves", tint: .blue) }
                 }
                 if session.account.isAdmin {
                     Section("管理") {
-                        NavigationLink { AssistantView() } label: { row("媒体库管家", "sparkles") }
-                        NavigationLink { DedupView() } label: { row("重复媒体管理", "square.on.square") }
-                        NavigationLink { DiscardedView() } label: { row("丢弃记录", "archivebox") }
-                        NavigationLink { UsersManagementView() } label: { row("用户管理", "person.2.badge.gearshape") }
+                        NavigationLink { AssistantView() } label: { row("媒体库管家", "sparkles", tint: .purple) }
+                        NavigationLink { DedupView() } label: { row("重复媒体管理", "square.on.square", tint: .orange) }
+                        NavigationLink { DiscardedView() } label: { row("丢弃记录", "archivebox", tint: .brown) }
+                        NavigationLink { UsersManagementView() } label: { row("用户管理", "person.2.badge.gearshape", tint: .mint) }
                     }
                 }
                 Section("设备外观") {
@@ -67,10 +87,12 @@ struct MoreView: View {
                 }
                 if session.account.isAdmin {
                     Section("服务器") {
-                        NavigationLink { ServerSettingsView() } label: { row("服务器设置", "gearshape.2") }
+                        NavigationLink { ServerSettingsView() } label: { row("服务器设置", "gearshape.2", tint: .gray) }
                     }
                 }
-            }.navigationTitle("更多").alert("退出当前账号？", isPresented: $confirm) {
+            }
+            .navigationTitle("更多")
+            .alert("退出当前账号？", isPresented: $confirm) {
                 Button("取消", role: .cancel) {}
                 Button("退出登录", role: .destructive) { connection.disconnect() }
             }

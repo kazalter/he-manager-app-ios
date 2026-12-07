@@ -1,5 +1,4 @@
 import SwiftUI
-import ImageIO
 import WebKit
 
 enum AppTab: Hashable {
@@ -11,6 +10,7 @@ final class Shelf: ObservableObject {
     let api: API
     let webStore = WKWebsiteDataStore.nonPersistent()
     let covers = NSCache<NSString, UIImage>()
+    let coverPipeline: CoverImagePipeline
     @Published var activeTab: AppTab = .library
     @Published var libraryFilter = Filter()
     @Published var favoritesFilter = Filter()
@@ -20,11 +20,12 @@ final class Shelf: ObservableObject {
     // Chain writes per work so an older position cannot finish after a newer one.
     private var positions: [Int: Task<Void, Never>] = [:]
     private var generations: [Int: UUID] = [:]
-    private var coverLoads: [String: Task<UIImage, Error>] = [:]
 
     init(api: API) {
         self.api = api
-        covers.totalCostLimit = 128 * 1024 * 1024
+        covers.totalCostLimit = 160 * 1024 * 1024
+        let scope = "\(api.base.absoluteString)|\(api.identity?.account.username ?? "anon")"
+        self.coverPipeline = CoverImagePipeline(memoryCache: covers, scopeKey: scope)
     }
 
     func openLibrary(with filter: Filter) {
@@ -34,9 +35,7 @@ final class Shelf: ObservableObject {
     }
 
     func resetCaches() {
-        covers.removeAllObjects()
-        for load in coverLoads.values { load.cancel() }
-        coverLoads.removeAll()
+        coverPipeline.reset()
         for task in positions.values { task.cancel() }
         positions.removeAll()
         generations.removeAll()
@@ -73,58 +72,13 @@ final class Shelf: ObservableObject {
         return try await api.get(Media.self, path)
     }
 
-    func cover(_ name: String) async throws -> UIImage {
-        let key = name as NSString
-        if let image = covers.object(forKey: key) { return image }
-        // Several cells can ask for the same cover at once (spotlight and grid); share one download.
-        if let pending = coverLoads[name] { return try await pending.value }
-        let api = api
-        let load = Task {
-            let data = try await api.data("mobile/thumbnails/" + (name as NSString).lastPathComponent).0
-            return try await decodedImage(data, maxPixels: 580)
-        }
-        coverLoads[name] = load
-        defer { coverLoads[name] = nil }
-        let image = try await load.value
-        covers.setObject(image, forKey: key, cost: Int(image.size.width * image.size.height) * 4)
-        return image
+    func cover(_ name: String, resolution: CoverResolution = .grid) async throws -> UIImage {
+        try await coverPipeline.load(name: name, resolution: resolution, api: api)
     }
-}
 
-/// Decodes off the main thread into a ready-to-draw bitmap.
-/// `minWidth` keeps very tall pages (webtoon strips) sharp: the long-side limit grows until the
-/// width reaches `minWidth` pixels, within a total pixel budget.
-func decodedImage(_ data: Data, maxPixels: Int, minWidth: Int? = nil) async throws -> UIImage {
-    try Task.checkCancellation()
-    guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
-        throw ServerError("无法显示这张图片。")
+    func prefetchCovers(_ names: [String], resolution: CoverResolution) {
+        coverPipeline.prefetch(names: names, resolution: resolution, api: api)
     }
-    var limit = maxPixels
-    if let minWidth,
-       let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-       var width = properties[kCGImagePropertyPixelWidth] as? Int,
-       var height = properties[kCGImagePropertyPixelHeight] as? Int,
-       width > 0, height > 0 {
-        if let orientation = properties[kCGImagePropertyOrientation] as? Int, orientation >= 5 {
-            swap(&width, &height)
-        }
-        if height > width, height > maxPixels {
-            let budget = 8_000_000.0
-            let aspect = Double(height) / Double(width)
-            let wantedWidth = min(Double(width), Double(minWidth), (budget / aspect).squareRoot())
-            limit = max(maxPixels, min(height, Int((wantedWidth * aspect).rounded(.up))))
-        }
-    }
-    let options: [CFString: Any] = [
-        kCGImageSourceCreateThumbnailFromImageAlways: true,
-        kCGImageSourceCreateThumbnailWithTransform: true,
-        kCGImageSourceShouldCacheImmediately: true,
-        kCGImageSourceThumbnailMaxPixelSize: limit
-    ]
-    guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
-        throw ServerError("无法显示这张图片。")
-    }
-    return UIImage(cgImage: image)
 }
 
 private struct ShelfStoreKey: EnvironmentKey {
@@ -182,41 +136,68 @@ struct LibraryRoot: View {
     }
 }
 
+/// Zero-GeometryReader, zero-overdraw cover view backed by `CoverImagePipeline`.
+/// Hits L1 RAM synchronously on frame 1 so scrolling cells never flash placeholders or stall layout.
 struct Cover: View {
     let name: String?
     let kind: MediaKind?
+    var resolution: CoverResolution = .grid
     @Environment(\.shelfStore) private var shelf
-    @State private var loaded: (name: String, image: UIImage)?
+    @State private var loaded: (name: String, resolution: CoverResolution, image: UIImage)?
+    @State private var asyncVisible = false
 
-    /// Reads the memory cache synchronously, so a cell scrolled back into view
-    /// shows its cover on the first frame instead of flashing the placeholder.
+    private var cachedImage: UIImage? {
+        guard let name else { return nil }
+        return shelf?.coverPipeline.cachedImage(for: name, resolution: resolution)
+    }
+
     private var image: UIImage? {
         guard let name else { return nil }
-        if let loaded, loaded.name == name { return loaded.image }
-        return shelf?.covers.object(forKey: name as NSString)
+        if let loaded, loaded.name == name, loaded.resolution.rawValue >= resolution.rawValue {
+            return loaded.image
+        }
+        return cachedImage
     }
 
     var body: some View {
-        ZStack {
-            LinearGradient(colors: [(kind?.ink ?? .heAccent).opacity(0.64), kind?.ink ?? .heAccent], startPoint: .topLeading, endPoint: .bottomTrailing)
-            if let image {
-                GeometryReader { bounds in
-                    Image(uiImage: image).resizable().scaledToFill().frame(width: bounds.size.width, height: bounds.size.height).clipped()
+        let resolvedImage = image
+        let isFreshAsync = resolvedImage != nil && cachedImage == nil && loaded?.name == name
+        Color.clear
+            .overlay {
+                if let resolvedImage {
+                    Image(uiImage: resolvedImage)
+                        .resizable()
+                        .scaledToFill()
+                        .opacity(isFreshAsync ? (asyncVisible ? 1 : 0) : 1)
+                } else {
+                    LinearGradient(
+                        colors: [(kind?.ink ?? .heAccent).opacity(0.68), kind?.ink ?? .heAccent],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                    .overlay {
+                        Image(systemName: kind?.icon ?? "rectangle.stack")
+                            .font(.title.weight(.light))
+                            .foregroundStyle(.white.opacity(0.76))
+                    }
                 }
-                .transition(.opacity)
-            } else {
-                Image(systemName: kind?.icon ?? "rectangle.stack").font(.largeTitle.weight(.light)).foregroundStyle(.white.opacity(0.86))
             }
-        }
-        .clipped()
-        .contentShape(Rectangle())
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-        .task(id: name) {
-            guard let name, let shelf, image == nil else { return }
-            guard let result = try? await shelf.cover(name), !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.18)) { loaded = (name, result) }
-        }
+            .clipped()
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .task(id: "\(name ?? "")#\(resolution.rawValue)") {
+                guard let name, let shelf else { return }
+                if shelf.coverPipeline.cachedImage(for: name, resolution: resolution) != nil {
+                    asyncVisible = true
+                    return
+                }
+                asyncVisible = false
+                guard let result = try? await shelf.cover(name, resolution: resolution), !Task.isCancelled else { return }
+                loaded = (name, resolution, result)
+                withAnimation(.easeOut(duration: 0.14)) {
+                    asyncVisible = true
+                }
+            }
     }
 }
 
@@ -284,6 +265,40 @@ struct Filter: Equatable {
     }
 }
 
+/// Isolated grid view that does not subscribe to `Shelf` directly, so typing or unrelated state
+/// changes never force SwiftUI to re-evaluate visible gallery tiles.
+private struct BrowseGalleryGrid: View {
+    let items: [Media]
+    let list: Bool
+    let columnCount: Int
+    let wide: Bool
+    let resolution: CoverResolution
+    let onPrefetchFrom: (Int) -> Void
+
+    private var gridColumns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: HETheme.Space.gutter, alignment: .top), count: columnCount)
+    }
+
+    var body: some View {
+        LazyVGrid(columns: gridColumns, spacing: list ? 8 : HETheme.Space.margin) {
+            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                NavigationLink(value: item.id) {
+                    GalleryTile(item: item, list: list, wide: wide, resolution: resolution)
+                        .equatable()
+                }
+                .buttonStyle(HETactileButtonStyle(scale: list ? 0.985 : 0.968))
+                .accessibilityIdentifier("media-\(item.id)")
+                .onAppear {
+                    if index % max(1, columnCount) == 0 {
+                        onPrefetchFrom(index)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal)
+    }
+}
+
 struct BrowseView: View {
     let favorites: Bool
     @EnvironmentObject private var shelf: Shelf
@@ -307,6 +322,7 @@ struct BrowseView: View {
     @State private var resumeIndex = 0
     @State private var loadedFilter: Filter?
     @State private var loadedRevision = -1
+    @Namespace private var kindChipNamespace
     @Environment(\.horizontalSizeClass) private var sizeClass
     private var heading: String { favorites ? "收藏" : "媒体库" }
     private var isActiveTab: Bool { favorites ? shelf.activeTab == .favorites : shelf.activeTab == .library }
@@ -321,6 +337,10 @@ struct BrowseView: View {
         }
     }
     private var advancedCount: Int { filter.advancedCount }
+    private var columnCount: Int { list ? 1 : min(6, max(1, columns) + (sizeClass == .regular ? 2 : 0)) }
+    private var tileResolution: CoverResolution {
+        CoverResolution.forGrid(list: list, columns: columnCount, wide: filter.kind == .video)
+    }
     private var totalPages: Int {
         if let total {
             return max(1, (total + pageSize - 1) / pageSize)
@@ -338,92 +358,63 @@ struct BrowseView: View {
                     VStack(alignment: .leading, spacing: HETheme.Space.stack) {
                         Color.clear.frame(height: 0).id("browse-top")
                         if let spotlight {
-                            if history.count > 1 {
-                                TabView(selection: $resumeIndex) {
-                                    ForEach(Array(history.enumerated()), id: \.element.id) { index, item in
-                                        NavigationLink(value: item.id) { ContinueCard(item: item, continuing: true) }
-                                            .buttonStyle(.plain).tag(index)
-                                    }
-                                }.tabViewStyle(.page(indexDisplayMode: .never)).frame(height: 178)
-                                    .overlay(alignment: .topTrailing) {
-                                        Text("\(resumeIndex + 1) / \(history.count)").font(.caption2.monospacedDigit().bold())
-                                            .padding(.horizontal, 7).padding(.vertical, 4).foregroundStyle(.white)
-                                            .background(.black.opacity(0.52), in: Capsule()).padding(10).allowsHitTesting(false)
-                                    }.padding(.horizontal)
-                            } else {
-                                NavigationLink(value: spotlight.id) {
-                                    ContinueCard(item: spotlight, continuing: !history.isEmpty)
-                                }.buttonStyle(.plain).padding(.horizontal).accessibilityIdentifier("spotlight")
-                            }
+                            spotlightSection(spotlight)
                         }
-                        HStack(spacing: HETheme.Space.tight) {
-                            chip(nil)
-                            ForEach(MediaKind.allCases, id: \.self) { chip($0) }
-                        }.padding(.horizontal)
-                        HStack(spacing: 4) {
-                            Text(total.map { "\($0) 部作品" } ?? "作品").font(.headline)
-                            Spacer()
-                            Menu {
-                                Picker("排序", selection: filterBinding.sort) {
-                                    ForEach(Sort.allCases, id: \.self) { Text($0.label).tag($0) }
-                                }
-                                if filter.sort == .random {
-                                    Button("换一批") {
-                                        seed = Int.random(in: 1...999_999)
-                                        currentPage = 1
-                                        Task {
-                                            await load(page: 1, preserveContent: false)
-                                            withAnimation(.easeOut(duration: 0.2)) {
-                                                scrollProxy.scrollTo("browse-top", anchor: .top)
-                                            }
-                                        }
-                                    }
-                                }
-                            } label: {
-                                Label(filter.sort.label, systemImage: "arrow.up.arrow.down")
-                                    .font(.subheadline.weight(.medium))
-                                    .padding(.horizontal, 12)
-                                    .frame(height: 36)
-                                    .background(HETheme.card, in: Capsule())
-                            }
-                            .accessibilityLabel("排序：" + filter.sort.label)
-                            Menu {
-                                Button("紧凑列表") { list = true }
-                                ForEach(1...4, id: \.self) { n in Button("\(n) 列海报") { columns = n; list = false } }
-                            } label: {
-                                Image(systemName: list ? "list.bullet" : "square.grid.2x2")
-                                    .font(.subheadline.weight(.medium))
-                                    .frame(width: 36, height: 36)
-                                    .background(HETheme.card, in: Circle())
-                            }.accessibilityLabel("显示方式")
-                            Button { filterSheet = true } label: {
-                                Image(systemName: advancedCount > 0 ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(advancedCount > 0 ? Color.heAccent : .primary)
-                                    .frame(width: 36, height: 36)
-                                    .background(HETheme.card, in: Circle())
-                            }.accessibilityLabel("作品筛选")
-                        }.padding(.horizontal).zIndex(2)
+
+                        kindChipRow
+                            .padding(.horizontal)
+
+                        controlsRow(scrollProxy: scrollProxy)
+                            .padding(.horizontal)
+                            .zIndex(2)
+
                         if advancedCount > 0 {
-                            Button("清除 \(advancedCount) 项筛选") { filter = filter.clearingAdvanced() }
-                                .font(.subheadline).padding(.horizontal)
-                        }
-                        let count = list ? 1 : min(6, max(1, columns) + (sizeClass == .regular ? 2 : 0))
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: HETheme.Space.gutter, alignment: .top), count: count), spacing: list ? 4 : HETheme.Space.margin) {
-                            ForEach(items) { item in
-                                NavigationLink(value: item.id) { GalleryTile(item: item, list: list, wide: filter.kind == .video) }
-                                    .buttonStyle(.plain).accessibilityIdentifier("media-\(item.id)")
+                            Button {
+                                HEHaptics.light()
+                                withAnimation(HETheme.Motion.snappy) {
+                                    filter = filter.clearingAdvanced()
+                                }
+                            } label: {
+                                Label("清除 \(advancedCount) 项筛选", systemImage: "xmark.circle.fill")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Color.heAccent)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(HETheme.accentFill.opacity(0.12), in: Capsule())
+                                    .overlay(Capsule().strokeBorder(HETheme.accentFill.opacity(0.24), lineWidth: 0.5))
                             }
-                        }.padding(.horizontal)
+                            .buttonStyle(HETactileButtonStyle(scale: 0.95))
+                            .padding(.horizontal)
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                        }
+
+                        if !items.isEmpty {
+                            BrowseGalleryGrid(
+                                items: items,
+                                list: list,
+                                columnCount: columnCount,
+                                wide: filter.kind == .video,
+                                resolution: tileResolution
+                            ) { startIndex in
+                                prefetchAhead(from: startIndex)
+                            }
+                        }
+
                         if let error {
                             RetryView(message: error) { Task { await load(page: currentPage) } }
+                        } else if busy && !refreshing && items.isEmpty {
+                            skeletonGrid
                         } else if busy && !refreshing {
                             ProgressView().frame(maxWidth: .infinity).padding()
                         } else if items.isEmpty {
-                            ContentUnavailableView(favorites && filter == Filter() ? "还没有收藏" : "没有找到作品",
-                                                   systemImage: favorites ? "heart" : "rectangle.stack",
-                                                   description: Text(favorites && filter == Filter() ? "在作品详情中点爱心，即可加入收藏。" : "试试其他关键词或筛选条件。"))
+                            ContentUnavailableView(
+                                favorites && filter == Filter() ? "还没有收藏" : "没有找到作品",
+                                systemImage: favorites ? "heart" : "rectangle.stack",
+                                description: Text(favorites && filter == Filter() ? "在作品详情中点爱心，即可加入收藏。" : "试试其他关键词或筛选条件。")
+                            )
+                            .padding(.top, 28)
                         }
+
                         if totalPages > 1 || hasMore || currentPage > 1 {
                             PaginationBar(
                                 currentPage: currentPage,
@@ -434,7 +425,7 @@ struct BrowseView: View {
                                 currentPage = targetPage
                                 Task {
                                     await load(page: targetPage, preserveContent: false)
-                                    withAnimation(.easeOut(duration: 0.2)) {
+                                    withAnimation(.easeOut(duration: 0.22)) {
                                         scrollProxy.scrollTo("browse-top", anchor: .top)
                                     }
                                 }
@@ -448,7 +439,7 @@ struct BrowseView: View {
                 if favorites {
                     ToolbarItem(placement: .principal) {
                         HStack(spacing: 7) {
-                            Image("Brand").resizable().frame(width: 24, height: 24).clipShape(RoundedRectangle(cornerRadius: 6)).accessibilityHidden(true)
+                            Image("Brand").resizable().frame(width: 24, height: 24).clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous)).accessibilityHidden(true)
                             Text(heading).font(.headline)
                         }
                     }
@@ -456,8 +447,13 @@ struct BrowseView: View {
             }
             .toolbar(favorites ? .visible : .hidden, for: .navigationBar)
             .safeAreaInset(edge: .top, spacing: 0) {
-                HESearchField(prompt: "搜索标题、作者或标签", text: filterBinding.search, identifier: "library-search")
-                    .padding(.horizontal).padding(.vertical, 6).background(HETheme.page)
+                VStack(spacing: 0) {
+                    HESearchField(prompt: "搜索标题、作者或标签", text: filterBinding.search, identifier: "library-search")
+                        .padding(.horizontal)
+                        .padding(.vertical, 7)
+                    Divider().opacity(0.45)
+                }
+                .background(.bar)
             }.scrollDismissesKeyboard(.interactively)
             .sheet(isPresented: $filterSheet) { FilterSheet(selection: filter) { filter = $0 } }
             .refreshable {
@@ -494,6 +490,7 @@ struct BrowseView: View {
                 if !Task.isCancelled, let recent {
                     history = recent.filter { $0.lastOpenedAt != nil }
                     resumeIndex = min(resumeIndex, max(0, history.count - 1))
+                    shelf.prefetchCovers(history.prefix(3).compactMap(\.coverPath), resolution: .hero)
                 }
             }
             .onChange(of: shelf.revision) { _, _ in
@@ -513,10 +510,208 @@ struct BrowseView: View {
         }
     }
 
-    private func chip(_ kind: MediaKind?) -> some View {
-        HEChip(title: kind?.label ?? "全部", isActive: filter.kind == kind, expands: true) {
-            filter.kind = kind
+    @ViewBuilder
+    private func spotlightSection(_ spotlight: Media) -> some View {
+        if history.count > 1 {
+            VStack(spacing: 8) {
+                TabView(selection: $resumeIndex) {
+                    ForEach(Array(history.enumerated()), id: \.element.id) { index, item in
+                        NavigationLink(value: item.id) { ContinueCard(item: item, continuing: true) }
+                            .buttonStyle(HETactileButtonStyle(scale: 0.985))
+                            .tag(index)
+                    }
+                }
+                .tabViewStyle(.page(indexDisplayMode: .never))
+                .frame(height: 186)
+                .overlay(alignment: .topTrailing) {
+                    Text("\(resumeIndex + 1) / \(history.count)")
+                        .font(.caption2.monospacedDigit().bold())
+                        .contentTransition(.numericText())
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .foregroundStyle(.white)
+                        .background(Color.black.opacity(0.50), in: Capsule())
+                        .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
+                        .padding(12)
+                        .allowsHitTesting(false)
+                }
+                .padding(.horizontal)
+
+                HStack(spacing: 5) {
+                    ForEach(history.indices, id: \.self) { idx in
+                        Capsule()
+                            .fill(idx == resumeIndex ? HETheme.accentFill : Color.primary.opacity(0.18))
+                            .frame(width: idx == resumeIndex ? 16 : 5, height: 5)
+                            .animation(HETheme.Motion.snappy, value: resumeIndex)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .accessibilityHidden(true)
+            }
+        } else {
+            NavigationLink(value: spotlight.id) {
+                ContinueCard(item: spotlight, continuing: !history.isEmpty)
+            }
+            .buttonStyle(HETactileButtonStyle(scale: 0.985))
+            .padding(.horizontal)
+            .accessibilityIdentifier("spotlight")
         }
+    }
+
+    private var kindChipRow: some View {
+        HStack(spacing: 5) {
+            kindChip(nil)
+            ForEach(MediaKind.allCases, id: \.self) { kindChip($0) }
+        }
+        .padding(4)
+        .background(HETheme.card, in: Capsule())
+        .overlay(Capsule().strokeBorder(HETheme.border, lineWidth: 0.5))
+    }
+
+    private func kindChip(_ kind: MediaKind?) -> some View {
+        let active = filter.kind == kind
+        return Button {
+            guard filter.kind != kind else { return }
+            HEHaptics.selection()
+            withAnimation(HETheme.Motion.snappy) {
+                filter.kind = kind
+            }
+        } label: {
+            Text(kind?.label ?? "全部")
+                .font(.subheadline.weight(active ? .semibold : .medium))
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .foregroundStyle(active ? HETheme.onAccent : Color.primary)
+                .frame(maxWidth: .infinity)
+                .frame(height: 34)
+                .background {
+                    if active {
+                        Capsule()
+                            .fill(HETheme.accentGradient)
+                            .overlay(Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.5))
+                            .matchedGeometryEffect(id: "activeKindChip", in: kindChipNamespace)
+                    }
+                }
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    private func controlsRow(scrollProxy: ScrollViewProxy) -> some View {
+        HStack(spacing: 6) {
+            Text(total.map { "\($0) 部作品" } ?? "作品")
+                .font(.headline.weight(.bold))
+                .monospacedDigit()
+                .contentTransition(.numericText())
+            Spacer()
+            Menu {
+                Picker("排序", selection: filterBinding.sort) {
+                    ForEach(Sort.allCases, id: \.self) { Text($0.label).tag($0) }
+                }
+                if filter.sort == .random {
+                    Button("换一批") {
+                        HEHaptics.light()
+                        seed = Int.random(in: 1...999_999)
+                        currentPage = 1
+                        Task {
+                            await load(page: 1, preserveContent: false)
+                            withAnimation(.easeOut(duration: 0.2)) {
+                                scrollProxy.scrollTo("browse-top", anchor: .top)
+                            }
+                        }
+                    }
+                }
+            } label: {
+                Label(filter.sort.label, systemImage: "arrow.up.arrow.down")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 12)
+                    .frame(height: 36)
+                    .background(HETheme.card, in: Capsule())
+                    .overlay(Capsule().strokeBorder(HETheme.border, lineWidth: 0.5))
+            }
+            .accessibilityLabel("排序：" + filter.sort.label)
+
+            Menu {
+                Button {
+                    HEHaptics.selection()
+                    withAnimation(HETheme.Motion.smooth) { list = true }
+                } label: {
+                    if list { Label("紧凑列表", systemImage: "checkmark") } else { Text("紧凑列表") }
+                }
+                ForEach(1...4, id: \.self) { n in
+                    Button {
+                        HEHaptics.selection()
+                        withAnimation(HETheme.Motion.smooth) {
+                            columns = n
+                            list = false
+                        }
+                    } label: {
+                        if !list && columns == n { Label("\(n) 列海报", systemImage: "checkmark") }
+                        else { Text("\(n) 列海报") }
+                    }
+                }
+            } label: {
+                Image(systemName: list ? "list.bullet" : "square.grid.2x2")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .frame(width: 36, height: 36)
+                    .background(HETheme.card, in: Circle())
+                    .overlay(Circle().strokeBorder(HETheme.border, lineWidth: 0.5))
+            }
+            .accessibilityLabel("显示方式")
+
+            Button {
+                HEHaptics.light()
+                filterSheet = true
+            } label: {
+                ZStack(alignment: .topTrailing) {
+                    Image(systemName: advancedCount > 0 ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(advancedCount > 0 ? Color.heAccent : .primary)
+                        .frame(width: 36, height: 36)
+                        .background(HETheme.card, in: Circle())
+                        .overlay(
+                            Circle().strokeBorder(
+                                advancedCount > 0 ? HETheme.accentFill.opacity(0.55) : HETheme.border,
+                                lineWidth: advancedCount > 0 ? 1 : 0.5
+                            )
+                        )
+                    if advancedCount > 0 {
+                        Text("\(advancedCount)")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(minWidth: 16, minHeight: 16)
+                            .background(HETheme.accentFill, in: Circle())
+                            .offset(x: 3, y: -3)
+                    }
+                }
+            }
+            .buttonStyle(HETactileButtonStyle(scale: 0.92))
+            .accessibilityLabel("作品筛选")
+        }
+    }
+
+    private var skeletonGrid: some View {
+        let count = columnCount
+        let placeholders = list ? 6 : max(6, count * 3)
+        return LazyVGrid(
+            columns: Array(repeating: GridItem(.flexible(), spacing: HETheme.Space.gutter, alignment: .top), count: count),
+            spacing: list ? 8 : HETheme.Space.margin
+        ) {
+            ForEach(0..<placeholders, id: \.self) { _ in
+                GallerySkeletonTile(list: list, wide: filter.kind == .video)
+            }
+        }
+        .padding(.horizontal)
+    }
+
+    private func prefetchAhead(from index: Int) {
+        let start = index + 1
+        guard start < items.count else { return }
+        let end = min(items.count, start + max(8, columnCount * 4))
+        let names = items[start..<end].compactMap(\.coverPath)
+        shelf.prefetchCovers(names, resolution: tileResolution)
     }
 
     @MainActor private func load(page targetPage: Int, debounce: Bool = false, preserveContent: Bool = true) async {
@@ -565,6 +760,7 @@ struct BrowseView: View {
             total = filteredTotal
             let endOffset = cursor + decoded.count
             hasMore = !decoded.isEmpty && (filteredTotal.map { endOffset < $0 } ?? (decoded.count == pageSize))
+            shelf.prefetchCovers(decoded.prefix(16).compactMap(\.coverPath), resolution: tileResolution)
         } catch {
             if request == generation && !Task.isCancelled { self.error = error.localizedDescription }
         }

@@ -25,8 +25,8 @@ enum MediaKind: String, CaseIterable {
     }
 }
 
-struct Media: Decodable, Identifiable {
-    struct Tag: Decodable, Identifiable {
+struct Media: Decodable, Identifiable, Equatable {
+    struct Tag: Decodable, Identifiable, Equatable {
         let id: Int
         let name: String
         let namespace: String?
@@ -39,7 +39,7 @@ struct Media: Decodable, Identifiable {
     let pageCount: Int?
     let duration: Int?
     let progress: Int
-    let favorite: Bool
+    var favorite: Bool
     let tags: [Tag]
     let viewStatus: String
     let rating: Int
@@ -143,6 +143,16 @@ struct API {
         return URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
     }()
 
+    /// Dedicated thumbnail/image transport so bulk cover loads never block JSON API calls.
+    private static let mediaTransport: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 15
+        config.httpMaximumConnectionsPerHost = 10
+        config.urlCache = nil
+        config.httpShouldSetCookies = false
+        return URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
+    }()
+
     static func address(_ raw: String) throws -> URL {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let urlText = trimmed.contains("://") ? trimmed : "http://" + trimmed
@@ -172,6 +182,11 @@ struct API {
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
         return try await send(request, path: path)
+    }
+
+    func thumbnailData(_ path: String, query: [URLQueryItem] = []) async throws -> Data {
+        let req = request(path, query: query, method: "GET", timeout: 15)
+        return try await send(req, path: path, session: Self.mediaTransport).0
     }
 
     func uploadMultipart(_ path: String, fileField: String, fileName: String, mimeType: String,
@@ -209,8 +224,8 @@ struct API {
         return request
     }
 
-    private func send(_ request: URLRequest, path: String) async throws -> (Data, HTTPURLResponse) {
-        let (bytes, response) = try await Self.transport.data(for: request)
+    private func send(_ request: URLRequest, path: String, session: URLSession = API.transport) async throws -> (Data, HTTPURLResponse) {
+        let (bytes, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw ServerError("服务器响应无效。") }
         guard (200..<300).contains(http.statusCode) else {
             let detail = (try? JSONSerialization.jsonObject(with: bytes) as? [String: Any])?["detail"]

@@ -233,6 +233,61 @@ final class LibraryJourneyTests: XCTestCase {
         app.buttons["closeViewer"].tap()
     }
 
+    @MainActor func testVideoPlaylistAndCinemaControls() async throws {
+        let app = try await startFixture()
+        switchTab("媒体库", in: app)
+        app.buttons["视频"].tap()
+        let video = app.buttons["media-2"]
+        XCTAssertTrue(video.waitForExistence(timeout: 8))
+        video.tap()
+        app.buttons["openMedia"].tap()
+        XCTAssertTrue(element("nativePlayer", in: app).waitForExistence(timeout: 8))
+
+        let playerTap = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+        let playlistButton = app.buttons["video-playlist-toggle"]
+        let lockButton = app.buttons["video-lock-toggle"]
+        let position = app.staticTexts.matching(NSPredicate(format: "label IN %@", ["1 / 2", "2 / 2"])).firstMatch
+
+        func revealControls() {
+            for _ in 0..<3 {
+                if playlistButton.exists { return }
+                playerTap.tap()
+                if playlistButton.waitForExistence(timeout: 2) { return }
+            }
+            XCTFail("视频播放控件未显示")
+        }
+
+        revealControls()
+        keepScreenshot(app, name: "美化后视频播放器控件")
+        XCTAssertTrue(app.buttons["video-favorite-toggle"].exists)
+        XCTAssertTrue(app.buttons["video-more-menu"].exists)
+        XCTAssertTrue(lockButton.exists)
+
+        let startPosition = position.label
+        playlistButton.tap()
+        XCTAssertTrue(app.staticTexts["播放列表"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["playlist-item-0"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["playlist-item-1"].waitForExistence(timeout: 5))
+        keepScreenshot(app, name: "视频播放列表抽屉")
+
+        let targetItem = startPosition == "1 / 2" ? "playlist-item-1" : "playlist-item-0"
+        let expectedPosition = startPosition == "1 / 2" ? "2 / 2" : "1 / 2"
+        app.buttons[targetItem].tap()
+        try await Task.sleep(for: .milliseconds(700))
+        revealControls()
+        XCTAssertEqual(position.label, expectedPosition)
+
+        // Screen lock & unlock
+        lockButton.tap()
+        let unlockButton = app.buttons["video-unlock-button"]
+        XCTAssertTrue(unlockButton.waitForExistence(timeout: 5))
+        XCTAssertFalse(playlistButton.exists)
+        unlockButton.tap()
+        XCTAssertTrue(playlistButton.waitForExistence(timeout: 5))
+
+        app.buttons["closeViewer"].tap()
+    }
+
     @MainActor func testViewerStripZoomImageStripAndLandscapeCentering() async throws {
         let app = try await startFixture()
         let center = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))

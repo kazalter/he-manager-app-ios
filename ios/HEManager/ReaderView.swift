@@ -116,7 +116,7 @@ struct ReaderView: View {
         .overlay(alignment: .top) {
             if showChrome {
                 topOverlay
-                    .transition(.opacity)
+                    .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
         .overlay(alignment: .bottom) {
@@ -134,7 +134,7 @@ struct ReaderView: View {
                         showingPageInput = true
                     }
                 )
-                .transition(.opacity)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
         .ignoresSafeArea()
@@ -228,7 +228,7 @@ struct ReaderView: View {
     }
 
     private func toggleChrome() {
-        withAnimation(.easeInOut(duration: 0.2)) {
+        withAnimation(HETheme.Motion.snappy) {
             chromeVisible.toggle()
         }
     }
@@ -522,7 +522,7 @@ struct ImageStripView: View {
     }
 
     private func toggleChrome() {
-        withAnimation(.easeInOut(duration: 0.2)) {
+        withAnimation(HETheme.Motion.snappy) {
             chromeVisible.toggle()
         }
     }

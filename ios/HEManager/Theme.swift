@@ -1,7 +1,8 @@
 import SwiftUI
+import UIKit
 
-/// Shared visual language for the app: spacing, corner radii, surfaces and the small controls that
-/// every screen repeats (cards, search fields, filter chips, section headers, tags).
+/// Shared visual language for the app: spacing, corner radii, surfaces, motion curves,
+/// haptics and the small controls that every screen repeats.
 ///
 /// Everything here adapts to light and dark mode through system semantic colors, so screens only
 /// pick a role ("card", "inset", "chip") instead of hard-coding a color.
@@ -14,13 +15,13 @@ enum HETheme {
         /// Thumbnails inside rows.
         static let thumbnail: CGFloat = 8
         /// Grid covers and inline controls.
-        static let control: CGFloat = 10
+        static let control: CGFloat = 12
         /// Search fields and compact cards.
-        static let field: CGFloat = 12
+        static let field: CGFloat = 13
         /// Standard cards.
-        static let card: CGFloat = 14
+        static let card: CGFloat = 16
         /// Hero surfaces (banners, spotlight cards).
-        static let hero: CGFloat = 18
+        static let hero: CGFloat = 20
     }
 
     enum Inset {
@@ -47,6 +48,19 @@ enum HETheme {
         static let margin: CGFloat = 16
     }
 
+    // MARK: - Motion
+
+    enum Motion {
+        /// Crisp interactive response for chips, toggles, and toolbar controls.
+        static let snappy = Animation.spring(response: 0.28, dampingFraction: 0.84)
+        /// Smooth structural layout changes (grid column switches, sheets, step transitions).
+        static let smooth = Animation.spring(response: 0.38, dampingFraction: 0.86)
+        /// Playful spring for favorites, badges, and celebratory feedback.
+        static let bouncy = Animation.spring(response: 0.34, dampingFraction: 0.68)
+        /// Subtle micro-fade for overlays and press states.
+        static let quick = Animation.easeOut(duration: 0.16)
+    }
+
     // MARK: - Colors
 
     /// Page background behind cards.
@@ -60,17 +74,130 @@ enum HETheme {
     /// Hairline between rows inside a card.
     static var hairline: Color { Color(.separator) }
 
+    /// Crisp adaptive hairline stroke giving cards tactile depth without heavy GPU drop shadows.
+    static var border: Color {
+        Color(uiColor: UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor.white.withAlphaComponent(0.085)
+                : UIColor.black.withAlphaComponent(0.065)
+        })
+    }
+
     /// Accent with enough contrast for white text on top of it.
     static var accentFill: Color {
         Color(uiColor: UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.50, green: 0.45, blue: 0.92, alpha: 1)
-                : UIColor(red: 0.33, green: 0.26, blue: 0.70, alpha: 1)
+                ? UIColor(red: 0.50, green: 0.44, blue: 0.96, alpha: 1)
+                : UIColor(red: 0.34, green: 0.27, blue: 0.76, alpha: 1)
         })
+    }
+
+    /// Secondary violet stop for subtle accent gradients.
+    static var accentDeep: Color {
+        Color(uiColor: UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0.38, green: 0.32, blue: 0.84, alpha: 1)
+                : UIColor(red: 0.24, green: 0.19, blue: 0.58, alpha: 1)
+        })
+    }
+
+    /// Warm rose accent for favorites and love reactions.
+    static var rose: Color {
+        Color(uiColor: UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 1.0, green: 0.36, blue: 0.52, alpha: 1)
+                : UIColor(red: 0.91, green: 0.22, blue: 0.39, alpha: 1)
+        })
+    }
+
+    /// Warm amber accent for star ratings.
+    static var star: Color {
+        Color(uiColor: UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 1.0, green: 0.78, blue: 0.24, alpha: 1)
+                : UIColor(red: 0.92, green: 0.60, blue: 0.06, alpha: 1)
+        })
+    }
+
+    /// Signature accent gradient for primary CTAs and active highlights.
+    static var accentGradient: LinearGradient {
+        LinearGradient(
+            colors: [accentFill, accentDeep],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
     }
 
     /// Text/icon color that reads on top of `accentFill`.
     static var onAccent: Color { .white }
+}
+
+// MARK: - Haptics
+
+@MainActor
+enum HEHaptics {
+    private static let selectionGenerator = UISelectionFeedbackGenerator()
+    private static let lightImpact = UIImpactFeedbackGenerator(style: .light)
+    private static let mediumImpact = UIImpactFeedbackGenerator(style: .medium)
+    private static let softImpact = UIImpactFeedbackGenerator(style: .soft)
+    private static let notificationGenerator = UINotificationFeedbackGenerator()
+
+    static func selection() {
+        selectionGenerator.selectionChanged()
+    }
+
+    static func light() {
+        lightImpact.impactOccurred()
+    }
+
+    static func medium() {
+        mediumImpact.impactOccurred()
+    }
+
+    static func soft() {
+        softImpact.impactOccurred()
+    }
+
+    static func success() {
+        notificationGenerator.notificationOccurred(.success)
+    }
+}
+
+// MARK: - Button Styles
+
+/// Silky tactile press feedback that never interferes with parent ScrollView gestures.
+struct HETactileButtonStyle: ButtonStyle {
+    var scale: CGFloat = 0.968
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? scale : 1.0)
+            .opacity(configuration.isPressed ? 0.90 : 1.0)
+            .animation(HETheme.Motion.quick, value: configuration.isPressed)
+    }
+}
+
+/// Elevated gradient call-to-action button for primary actions (play, read, connect).
+struct HEProminentButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(HETheme.onAccent)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .background {
+                RoundedRectangle(cornerRadius: HETheme.Radius.field, style: .continuous)
+                    .fill(HETheme.accentGradient)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: HETheme.Radius.field, style: .continuous)
+                            .strokeBorder(.white.opacity(0.20), lineWidth: 0.5)
+                    )
+            }
+            .opacity(isEnabled ? (configuration.isPressed ? 0.88 : 1.0) : 0.45)
+            .scaleEffect(configuration.isPressed ? 0.975 : 1.0)
+            .animation(HETheme.Motion.quick, value: configuration.isPressed)
+    }
 }
 
 // MARK: - Surfaces
@@ -81,15 +208,49 @@ private struct HECardModifier: ViewModifier {
     var fill: Color
 
     func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         content
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(fill, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+            .background(fill, in: shape)
+            .overlay(shape.strokeBorder(HETheme.border, lineWidth: 0.5))
+    }
+}
+
+/// Lightweight shimmer animation for skeleton placeholders (honors Reduce Motion).
+private struct HEShimmerModifier: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var phase: CGFloat = -0.6
+
+    func body(content: Content) -> some View {
+        if reduceMotion {
+            content.opacity(0.6)
+        } else {
+            content
+                .overlay {
+                    GeometryReader { proxy in
+                        LinearGradient(
+                            colors: [.clear, .white.opacity(0.16), .clear],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                        .frame(width: max(80, proxy.size.width * 0.7))
+                        .offset(x: phase * proxy.size.width)
+                    }
+                    .clipped()
+                    .allowsHitTesting(false)
+                }
+                .onAppear {
+                    withAnimation(.linear(duration: 1.35).repeatForever(autoreverses: false)) {
+                        phase = 1.4
+                    }
+                }
+        }
     }
 }
 
 extension View {
-    /// Standard raised card. Use `padding: 0` when the content manages its own insets.
+    /// Standard raised card with crisp adaptive hairline border.
     func heCard(padding: CGFloat = HETheme.Inset.card,
                 radius: CGFloat = HETheme.Radius.card,
                 fill: Color = HETheme.card) -> some View {
@@ -99,7 +260,14 @@ extension View {
     /// Card surface that leaves the view's own insets alone; a drop-in for
     /// `.background(card, in: RoundedRectangle(...))`.
     func heSurface(radius: CGFloat = HETheme.Radius.card, fill: Color = HETheme.card) -> some View {
-        background(fill, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        return background(fill, in: shape)
+            .overlay(shape.strokeBorder(HETheme.border, lineWidth: 0.5))
+    }
+
+    /// Subtle animated shimmer for initial loading skeletons.
+    func heShimmer() -> some View {
+        modifier(HEShimmerModifier())
     }
 
     /// Applies an accessibility identifier only when one is given, so shared components can
@@ -110,10 +278,18 @@ extension View {
     }
 
     /// Text field surface used by `HESearchField` and standalone inputs.
-    func heField() -> some View {
-        padding(.horizontal, 12)
+    func heField(focused: Bool = false) -> some View {
+        let shape = RoundedRectangle(cornerRadius: HETheme.Radius.field, style: .continuous)
+        return padding(.horizontal, 12)
             .frame(minHeight: 42)
-            .background(HETheme.fill, in: RoundedRectangle(cornerRadius: HETheme.Radius.field, style: .continuous))
+            .background(HETheme.fill, in: shape)
+            .overlay(
+                shape.strokeBorder(
+                    focused ? HETheme.accentFill.opacity(0.65) : HETheme.border,
+                    lineWidth: focused ? 1.2 : 0.5
+                )
+            )
+            .animation(HETheme.Motion.quick, value: focused)
     }
 
     /// Overrides the spoken label/value only when one is given, so components can keep the
@@ -125,6 +301,41 @@ extension View {
         } else {
             self
         }
+    }
+}
+
+// MARK: - Cinema Frosted Glass Chrome (Static / Floating Overlays Only)
+
+/// Shared frosted dark-glass styling for full-screen video player and reader overlays.
+enum HECinemaGlass {
+    static func circleBackground(tinted: Bool = false) -> some View {
+        Circle()
+            .fill(.ultraThinMaterial)
+            .overlay(
+                Circle().fill(tinted ? HETheme.accentFill.opacity(0.54) : Color.black.opacity(0.50))
+            )
+            .overlay(
+                Circle().strokeBorder(.white.opacity(tinted ? 0.38 : 0.22), lineWidth: 0.6)
+            )
+    }
+
+    static func capsuleBackground(tinted: Bool = false) -> some View {
+        Capsule()
+            .fill(.ultraThinMaterial)
+            .overlay(
+                Capsule().fill(tinted ? HETheme.accentFill.opacity(0.54) : Color.black.opacity(0.50))
+            )
+            .overlay(
+                Capsule().strokeBorder(.white.opacity(tinted ? 0.38 : 0.22), lineWidth: 0.6)
+            )
+    }
+
+    static func panelBackground(cornerRadius: CGFloat = 20) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        return shape
+            .fill(.ultraThinMaterial)
+            .overlay(shape.fill(Color.black.opacity(0.52)))
+            .overlay(shape.strokeBorder(.white.opacity(0.18), lineWidth: 0.6))
     }
 }
 
@@ -143,10 +354,16 @@ struct HESearchField: View {
 
     @FocusState private var ownFocus: Bool
 
+    private var isFocused: Bool {
+        focus?.wrappedValue ?? ownFocus
+    }
+
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
-                .foregroundStyle(.secondary)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(isFocused ? Color.heAccent : .secondary)
+                .animation(HETheme.Motion.quick, value: isFocused)
                 .accessibilityHidden(true)
             TextField(prompt, text: $text)
                 .textInputAutocapitalization(.never)
@@ -161,18 +378,23 @@ struct HESearchField: View {
                 .heIdentifier(identifier)
             if !text.isEmpty {
                 Button {
-                    text = ""
+                    HEHaptics.light()
+                    withAnimation(HETheme.Motion.quick) { text = "" }
                     focus?.wrappedValue = false
+                    ownFocus = false
                     onClear?()
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
+                .transition(.scale(scale: 0.75).combined(with: .opacity))
                 .accessibilityLabel(clearLabel)
             }
         }
-        .heField()
+        .heField(focused: isFocused)
     }
 }
 
@@ -192,7 +414,10 @@ struct HEChip: View {
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
+        Button {
+            HEHaptics.selection()
+            action()
+        } label: {
             HStack(spacing: 5) {
                 if let systemImage {
                     Image(systemName: systemImage)
@@ -204,20 +429,29 @@ struct HEChip: View {
                 if let count {
                     Text(count, format: .number)
                         .monospacedDigit()
-                        .opacity(isActive ? 0.85 : 0.6)
+                        .contentTransition(.numericText())
+                        .opacity(isActive ? 0.88 : 0.62)
                 }
             }
-            .font(.subheadline.weight(.medium))
+            .font(.subheadline.weight(isActive ? .semibold : .medium))
             .foregroundStyle(isActive ? HETheme.onAccent : Color.primary)
             .padding(.horizontal, 13)
             .frame(minHeight: 36)
             .frame(maxWidth: expands ? .infinity : nil)
-            .background(
-                isActive ? HETheme.accentFill : HETheme.fill,
-                in: Capsule()
-            )
+            .background {
+                if isActive {
+                    Capsule()
+                        .fill(HETheme.accentGradient)
+                        .overlay(Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.5))
+                } else {
+                    Capsule()
+                        .fill(HETheme.fill)
+                        .overlay(Capsule().strokeBorder(HETheme.border, lineWidth: 0.5))
+                }
+            }
+            .animation(HETheme.Motion.snappy, value: isActive)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(HETactileButtonStyle(scale: 0.95))
         .heIdentifier(identifier)
         .accessibilityAddTraits(isActive ? .isSelected : [])
         .heAccessibility(label: accessibilityLabel, value: accessibilityValue)
@@ -231,11 +465,12 @@ struct HETag: View {
 
     var body: some View {
         Text(text)
-            .font(.caption.weight(.medium))
+            .font(.caption.weight(.semibold))
             .foregroundStyle(tint)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(tint.opacity(0.12), in: Capsule())
+            .padding(.horizontal, 9)
+            .padding(.vertical, 3.5)
+            .background(tint.opacity(0.13), in: Capsule())
+            .overlay(Capsule().strokeBorder(tint.opacity(0.22), lineWidth: 0.5))
     }
 }
 
@@ -250,12 +485,13 @@ struct HESectionHeader<Accessory: View>: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(title)
-                .font(.headline)
+                .font(.headline.weight(.bold))
             if let subtitle {
                 Text(subtitle)
-                    .font(.caption)
+                    .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
+                    .contentTransition(.numericText())
             }
             Spacer(minLength: 8)
             accessory()
@@ -277,20 +513,31 @@ struct HEErrorState: View {
     var retry: (() -> Void)?
 
     var body: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "exclamationmark.triangle")
+        VStack(spacing: 14) {
+            Image(systemName: "exclamationmark.triangle.fill")
                 .font(.title2)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.orange)
+                .frame(width: 48, height: 48)
+                .background(.orange.opacity(0.14), in: Circle())
             Text(message)
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
             if let retry {
-                Button("重试", action: retry)
-                    .buttonStyle(.bordered)
+                Button {
+                    HEHaptics.light()
+                    retry()
+                } label: {
+                    Label("重试", systemImage: "arrow.clockwise")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                }
+                .buttonStyle(.bordered)
+                .clipShape(Capsule())
             }
         }
-        .padding(HETheme.Inset.card)
+        .padding(HETheme.Inset.hero)
         .frame(maxWidth: .infinity)
     }
 }
