@@ -171,8 +171,8 @@ final class CoverImagePipeline: @unchecked Sendable {
     private actor Worker {
         private let memoryCache: NSCache<NSString, UIImage>
         private let diskDirectory: URL
-        private let activeGate = ConcurrencyGate(limit: 6)
-        private let prefetchGate = ConcurrencyGate(limit: 3)
+        private let loadGate = ConcurrencyGate(limit: 8)
+        private let prefetchGate = ConcurrencyGate(limit: 2)
         private var inflight: [String: Task<UIImage, Error>] = [:]
         private var prefetchTasks: [String: Task<Void, Never>] = [:]
         private var writesSincePrune = 0
@@ -195,34 +195,33 @@ final class CoverImagePipeline: @unchecked Sendable {
             }
 
             let diskFile = diskURL(for: name)
-            let gate = isPrefetch ? prefetchGate : activeGate
+            let gate = loadGate
             let priority: TaskPriority = isPrefetch ? .utility : .userInitiated
 
             let task = Task.detached(priority: priority) { [weak self] () throws -> UIImage in
                 await gate.acquire()
-                defer { Task { await gate.release() } }
+                defer { Task.detached(priority: .userInitiated) { await gate.release() } }
                 try Task.checkCancellation()
 
-                let rawData: Data
                 if let diskBytes = try? Data(contentsOf: diskFile), !diskBytes.isEmpty {
-                    rawData = diskBytes
-                } else {
-                    let path = "mobile/thumbnails/" + (name as NSString).lastPathComponent
-                    rawData = try await api.thumbnailData(path)
-                    try Task.checkCancellation()
-                    if let self {
-                        await self.writeDiskCache(rawData, to: diskFile)
+                    if let decoded = try? decodeImageSync(diskBytes, maxPixels: resolution.rawValue) {
+                        Self.storeInMemory(decoded, forKey: key, cache: self?.memoryCache)
+                        return decoded
+                    } else {
+                        // Discard corrupted disk entry and re-fetch cleanly from server.
+                        try? FileManager.default.removeItem(at: diskFile)
                     }
                 }
 
-                let decoded = try decodeImageSync(rawData, maxPixels: resolution.rawValue)
-                let cost: Int
-                if let cg = decoded.cgImage {
-                    cost = cg.bytesPerRow * cg.height
-                } else {
-                    cost = Int(decoded.size.width * decoded.size.height * decoded.scale * decoded.scale) * 4
+                let path = "mobile/thumbnails/" + (name as NSString).lastPathComponent
+                let rawData = try await api.thumbnailData(path)
+                try Task.checkCancellation()
+                if let self {
+                    await self.writeDiskCache(rawData, to: diskFile)
                 }
-                self?.memoryCache.setObject(decoded, forKey: key, cost: cost)
+
+                let decoded = try decodeImageSync(rawData, maxPixels: resolution.rawValue)
+                Self.storeInMemory(decoded, forKey: key, cache: self?.memoryCache)
                 return decoded
             }
 
@@ -231,15 +230,29 @@ final class CoverImagePipeline: @unchecked Sendable {
             return try await task.value
         }
 
+        private static func storeInMemory(_ decoded: UIImage, forKey key: NSString, cache: NSCache<NSString, UIImage>?) {
+            guard let cache else { return }
+            let cost: Int
+            if let cg = decoded.cgImage {
+                cost = cg.bytesPerRow * cg.height
+            } else {
+                cost = Int(decoded.size.width * decoded.size.height * decoded.scale * decoded.scale) * 4
+            }
+            cache.setObject(decoded, forKey: key, cost: cost)
+        }
+
         func prefetch(names: [String], resolution: CoverResolution, api: API) {
-            for name in names.prefix(16) {
+            for name in names.prefix(14) {
                 let key = CoverImagePipeline.cacheKey(name, resolution: resolution)
                 let keyString = key as String
                 if memoryCache.object(forKey: key) != nil || inflight[keyString] != nil || prefetchTasks[keyString] != nil {
                     continue
                 }
+                let gate = prefetchGate
                 let task = Task(priority: .utility) { [weak self] in
-                    guard let self else { return }
+                    await gate.acquire()
+                    defer { Task.detached(priority: .userInitiated) { await gate.release() } }
+                    guard !Task.isCancelled, let self else { return }
                     _ = try? await self.load(name: name, resolution: resolution, api: api, isPrefetch: true)
                     await self.finishPrefetch(keyString)
                 }

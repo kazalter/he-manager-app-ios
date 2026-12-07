@@ -257,19 +257,13 @@ struct Cover: View {
     var resolution: CoverResolution = .grid
     @Environment(\.shelfStore) private var shelf
     @State private var loaded: (name: String, resolution: CoverResolution, image: UIImage)?
-    @State private var revealOpacity: Double = 1
-
-    private var memoryImage: UIImage? {
-        guard let name else { return nil }
-        return shelf?.coverPipeline.cachedImage(for: name, resolution: resolution)
-    }
 
     private var resolvedImage: UIImage? {
         guard let name else { return nil }
         if let loaded, loaded.name == name, loaded.resolution.rawValue >= resolution.rawValue {
             return loaded.image
         }
-        return memoryImage
+        return shelf?.coverPipeline.cachedImage(for: name, resolution: resolution)
     }
 
     var body: some View {
@@ -280,7 +274,6 @@ struct Cover: View {
                     Image(uiImage: image)
                         .resizable()
                         .scaledToFill()
-                        .opacity(revealOpacity)
                 } else {
                     ZStack {
                         HETheme.fill
@@ -295,19 +288,27 @@ struct Cover: View {
             .allowsHitTesting(false)
             .accessibilityHidden(true)
             .task(id: "\(name ?? "")#\(resolution.rawValue)") {
-                guard let name, let shelf else {
-                    revealOpacity = 1
+                guard let name, let shelf else { return }
+                // Always sync `@State loaded` on L1 cache hit: if prefetch populated NSCache between
+                // `body` and `.task`, mutating `loaded` guarantees SwiftUI re-renders immediately.
+                if let hit = shelf.coverPipeline.cachedImage(for: name, resolution: resolution) {
+                    if loaded?.name != name || loaded?.image !== hit {
+                        loaded = (name, resolution, hit)
+                    }
                     return
                 }
-                if shelf.coverPipeline.cachedImage(for: name, resolution: resolution) != nil {
-                    revealOpacity = 1
-                    return
-                }
-                guard let result = try? await shelf.cover(name, resolution: resolution), !Task.isCancelled else { return }
-                revealOpacity = 0
-                loaded = (name, resolution, result)
-                withAnimation(.easeOut(duration: 0.15)) {
-                    revealOpacity = 1
+                for attempt in 0..<2 {
+                    do {
+                        let result = try await shelf.cover(name, resolution: resolution)
+                        guard !Task.isCancelled else { return }
+                        loaded = (name, resolution, result)
+                        return
+                    } catch {
+                        if Task.isCancelled { return }
+                        if attempt == 0 {
+                            try? await Task.sleep(for: .milliseconds(250))
+                        }
+                    }
                 }
             }
     }
@@ -917,7 +918,9 @@ struct BrowseView: View {
                     seed: seed
                 )
             }
-            shelf.prefetchCovers(decoded.prefix(16).compactMap(\.coverPath), resolution: tileResolution)
+            // Warm covers below the initial fold so visible top cells get full priority.
+            let initialVisible = min(decoded.count, max(4, columnCount * 3))
+            shelf.prefetchCovers(decoded.dropFirst(initialVisible).prefix(12).compactMap(\.coverPath), resolution: tileResolution)
             if resolvedPage == 1, selection.kind == nil {
                 shelf.warmupMediaKinds(favorites: favorites, baseFilter: selection, seed: seed, pageSize: pageSize, resolution: tileResolution)
             }

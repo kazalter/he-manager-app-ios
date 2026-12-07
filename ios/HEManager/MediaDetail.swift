@@ -956,8 +956,12 @@ private struct MangaPageThumbCell: View {
             )
             .contentShape(shape)
             .task(id: "\(mediaID)/\(pageIndex)") {
-                guard let shelf, image == nil else { return }
+                guard let shelf else { return }
                 let key = cacheKey
+                if let cached = shelf.covers.object(forKey: key) {
+                    if loaded !== cached { loaded = cached }
+                    return
+                }
                 guard let bytes = try? await shelf.api.thumbnailData(
                     "mobile/manga/\(mediaID)/page/\(pageIndex)",
                     query: [.init(name: "thumbnail", value: "true")]
