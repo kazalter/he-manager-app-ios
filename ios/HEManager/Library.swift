@@ -7,19 +7,30 @@ enum AppTab: Hashable {
 
 @MainActor
 final class Shelf: ObservableObject {
+    struct CachedBrowsePage {
+        let items: [Media]
+        let total: Int?
+        let hasMore: Bool
+        let revision: Int
+    }
+
     let api: API
     let webStore = WKWebsiteDataStore.nonPersistent()
     let covers = NSCache<NSString, UIImage>()
     let coverPipeline: CoverImagePipeline
+    let audioPlayback = Playback()
     @Published var activeTab: AppTab = .library
     @Published var libraryFilter = Filter()
     @Published var favoritesFilter = Filter()
     @Published private(set) var libraryJumpRevision = 0
     @Published var revision = 0
     @Published var syncError: String?
+    @Published var presentedAudio: Media?
     // Chain writes per work so an older position cannot finish after a newer one.
     private var positions: [Int: Task<Void, Never>] = [:]
     private var generations: [Int: UUID] = [:]
+    private var browseCache: [String: CachedBrowsePage] = [:]
+    private var warmupTask: Task<Void, Never>?
 
     init(api: API) {
         self.api = api
@@ -35,6 +46,11 @@ final class Shelf: ObservableObject {
     }
 
     func resetCaches() {
+        warmupTask?.cancel()
+        warmupTask = nil
+        browseCache.removeAll()
+        audioPlayback.stop()
+        presentedAudio = nil
         coverPipeline.reset()
         for task in positions.values { task.cancel() }
         positions.removeAll()
@@ -42,6 +58,54 @@ final class Shelf: ObservableObject {
         syncError = nil
         let store = webStore
         store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {}
+    }
+
+    func browseCacheKey(favorites: Bool, filter: Filter, seed: Int) -> String {
+        let items = filter.apiQueryItems(favorites: favorites, seed: seed)
+        return (favorites ? "fav:" : "lib:") + items.map { "\($0.name)=\($0.value ?? "")" }.joined(separator: "&")
+    }
+
+    func cachedBrowsePage(favorites: Bool, filter: Filter, seed: Int) -> CachedBrowsePage? {
+        browseCache[browseCacheKey(favorites: favorites, filter: filter, seed: seed)]
+    }
+
+    func storeBrowsePage(_ page: CachedBrowsePage, favorites: Bool, filter: Filter, seed: Int) {
+        browseCache[browseCacheKey(favorites: favorites, filter: filter, seed: seed)] = page
+        if browseCache.count > 40 {
+            browseCache.removeAll()
+            browseCache[browseCacheKey(favorites: favorites, filter: filter, seed: seed)] = page
+        }
+    }
+
+    /// Pre-warms page 1 and top covers for the four media kinds in the background so switching
+    /// between 全部 / 视频 / 漫画 / 图片 / 音频 happens in a single frame without flashing.
+    func warmupMediaKinds(favorites: Bool, baseFilter: Filter, seed: Int, pageSize: Int, resolution: CoverResolution) {
+        guard baseFilter.kind == nil else { return }
+        warmupTask?.cancel()
+        let targetRevision = revision
+        warmupTask = Task(priority: .utility) { [weak self] in
+            guard let self else { return }
+            for kind in MediaKind.allCases {
+                guard !Task.isCancelled else { return }
+                var kindFilter = baseFilter
+                kindFilter.kind = kind
+                if let existing = self.cachedBrowsePage(favorites: favorites, filter: kindFilter, seed: seed),
+                   existing.revision == targetRevision {
+                    continue
+                }
+                let query = kindFilter.apiQueryItems(favorites: favorites, seed: seed)
+                let pagination = [URLQueryItem(name: "offset", value: "0"), URLQueryItem(name: "limit", value: String(pageSize))]
+                guard let (data, response) = try? await self.api.data("media", query: query + pagination),
+                      !Task.isCancelled,
+                      let decoded = try? self.api.decode([Media].self, data) else { continue }
+                let total = response.value(forHTTPHeaderField: "X-Total-Count").flatMap(Int.init)
+                let hasMore = !decoded.isEmpty && (total.map { decoded.count < $0 } ?? (decoded.count == pageSize))
+                let page = CachedBrowsePage(items: decoded, total: total, hasMore: hasMore, revision: targetRevision)
+                self.storeBrowsePage(page, favorites: favorites, filter: kindFilter, seed: seed)
+                let kindResolution: CoverResolution = kind == .video ? .hero : resolution
+                self.prefetchCovers(decoded.prefix(8).compactMap(\.coverPath), resolution: kindResolution)
+            }
+        }
     }
 
     func savePosition(_ id: Int, _ position: Int, status: String? = nil) {
@@ -133,52 +197,97 @@ struct LibraryRoot: View {
         .alert("同步提示", isPresented: Binding(get: { shelf.syncError != nil }, set: { if !$0 { shelf.syncError = nil } })) {
             Button("好") { shelf.syncError = nil }
         } message: { Text(shelf.syncError ?? "") }
+        .fullScreenCover(item: $shelf.presentedAudio) { media in
+            NavigationStack {
+                PlayerView(media: media)
+                    .navigationTitle(media.title)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button {
+                                HEHaptics.light()
+                                shelf.audioPlayback.save(force: true)
+                                shelf.presentedAudio = nil
+                            } label: {
+                                Image(systemName: "chevron.left")
+                                    .font(.system(size: 16, weight: .semibold))
+                            }
+                            .accessibilityIdentifier("closeViewer")
+                            .accessibilityLabel("返回")
+                        }
+                    }
+            }
+            .environmentObject(shelf)
+            .environment(\.shelfStore, shelf)
+            .tint(.heAccent)
+        }
+    }
+}
+
+/// Attaches the floating mini audio bar above the tab bar without subscribing the host screen
+/// to `Shelf`'s published changes.
+struct HEMiniAudioInsetModifier: ViewModifier {
+    @Environment(\.shelfStore) private var shelf
+
+    func body(content: Content) -> some View {
+        if let shelf {
+            content.safeAreaInset(edge: .bottom, spacing: 0) {
+                MiniAudioPlayerBar(playback: shelf.audioPlayback) { media in
+                    shelf.presentedAudio = media
+                }
+            }
+        } else {
+            content
+        }
+    }
+}
+
+extension View {
+    func heMiniAudioInset() -> some View {
+        modifier(HEMiniAudioInsetModifier())
     }
 }
 
 /// Zero-GeometryReader, zero-overdraw cover view backed by `CoverImagePipeline`.
-/// Hits L1 RAM synchronously on frame 1 so scrolling cells never flash placeholders or stall layout.
+/// Hits L1 RAM synchronously on frame 1 so scrolling cells never flash placeholders or stall layout,
+/// and uses a soft adaptive placeholder (never a harsh black block) during async decode.
 struct Cover: View {
     let name: String?
     let kind: MediaKind?
     var resolution: CoverResolution = .grid
     @Environment(\.shelfStore) private var shelf
     @State private var loaded: (name: String, resolution: CoverResolution, image: UIImage)?
-    @State private var asyncVisible = false
+    @State private var revealOpacity: Double = 1
 
-    private var cachedImage: UIImage? {
+    private var memoryImage: UIImage? {
         guard let name else { return nil }
         return shelf?.coverPipeline.cachedImage(for: name, resolution: resolution)
     }
 
-    private var image: UIImage? {
+    private var resolvedImage: UIImage? {
         guard let name else { return nil }
         if let loaded, loaded.name == name, loaded.resolution.rawValue >= resolution.rawValue {
             return loaded.image
         }
-        return cachedImage
+        return memoryImage
     }
 
     var body: some View {
-        let resolvedImage = image
-        let isFreshAsync = resolvedImage != nil && cachedImage == nil && loaded?.name == name
+        let image = resolvedImage
         Color.clear
             .overlay {
-                if let resolvedImage {
-                    Image(uiImage: resolvedImage)
+                if let image {
+                    Image(uiImage: image)
                         .resizable()
                         .scaledToFill()
-                        .opacity(isFreshAsync ? (asyncVisible ? 1 : 0) : 1)
+                        .opacity(revealOpacity)
                 } else {
-                    LinearGradient(
-                        colors: [(kind?.ink ?? .heAccent).opacity(0.68), kind?.ink ?? .heAccent],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                    .overlay {
+                    ZStack {
+                        HETheme.fill
+                        (kind?.ink ?? .heAccent).opacity(0.14)
                         Image(systemName: kind?.icon ?? "rectangle.stack")
-                            .font(.title.weight(.light))
-                            .foregroundStyle(.white.opacity(0.76))
+                            .font(.title2.weight(.light))
+                            .foregroundStyle(.secondary.opacity(0.65))
                     }
                 }
             }
@@ -186,16 +295,19 @@ struct Cover: View {
             .allowsHitTesting(false)
             .accessibilityHidden(true)
             .task(id: "\(name ?? "")#\(resolution.rawValue)") {
-                guard let name, let shelf else { return }
-                if shelf.coverPipeline.cachedImage(for: name, resolution: resolution) != nil {
-                    asyncVisible = true
+                guard let name, let shelf else {
+                    revealOpacity = 1
                     return
                 }
-                asyncVisible = false
+                if shelf.coverPipeline.cachedImage(for: name, resolution: resolution) != nil {
+                    revealOpacity = 1
+                    return
+                }
                 guard let result = try? await shelf.cover(name, resolution: resolution), !Task.isCancelled else { return }
+                revealOpacity = 0
                 loaded = (name, resolution, result)
-                withAnimation(.easeOut(duration: 0.14)) {
-                    asyncVisible = true
+                withAnimation(.easeOut(duration: 0.15)) {
+                    revealOpacity = 1
                 }
             }
     }
@@ -363,6 +475,7 @@ struct BrowseView: View {
 
                         kindChipRow
                             .padding(.horizontal)
+                            .animation(HETheme.Motion.snappy, value: filter.kind)
 
                         controlsRow(scrollProxy: scrollProxy)
                             .padding(.horizontal)
@@ -404,9 +517,7 @@ struct BrowseView: View {
                             RetryView(message: error) { Task { await load(page: currentPage) } }
                         } else if busy && !refreshing && items.isEmpty {
                             skeletonGrid
-                        } else if busy && !refreshing {
-                            ProgressView().frame(maxWidth: .infinity).padding()
-                        } else if items.isEmpty {
+                        } else if !busy && items.isEmpty {
                             ContentUnavailableView(
                                 favorites && filter == Filter() ? "还没有收藏" : "没有找到作品",
                                 systemImage: favorites ? "heart" : "rectangle.stack",
@@ -433,6 +544,7 @@ struct BrowseView: View {
                         }
                     }.padding(.vertical, 8)
                 }.background(HETheme.page)
+                .heMiniAudioInset()
             }
             .navigationTitle(heading).navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -482,6 +594,8 @@ struct BrowseView: View {
                     let searchChanged = loadedFilter?.search != filter.search
                     currentPage = 1
                     await load(page: 1, debounce: searchChanged && !filter.search.isEmpty, preserveContent: false)
+                } else if loadedRevision != shelf.revision {
+                    await load(page: currentPage, preserveContent: true)
                 }
             }
             .task(id: historyRevision) {
@@ -573,9 +687,35 @@ struct BrowseView: View {
         return Button {
             guard filter.kind != kind else { return }
             HEHaptics.selection()
-            withAnimation(HETheme.Motion.snappy) {
-                filter.kind = kind
+            var nextFilter = filter
+            nextFilter.kind = kind
+            if let cached = shelf.cachedBrowsePage(favorites: favorites, filter: nextFilter, seed: seed) {
+                // Synchronous swap from pre-warmed memory cache with zero opacity fade-to-black dip.
+                currentPage = 1
+                items = cached.items
+                total = cached.total
+                hasMore = cached.hasMore
+                loadedFilter = nextFilter
+                loadedRevision = cached.revision
+                error = nil
+                filter = nextFilter
+                return
             }
+            // Instant client-side pre-filter from currently loaded "全部" items when first switching
+            // before background warmup completes, eliminating empty/black screen flash.
+            if let kind {
+                var allFilter = nextFilter
+                allFilter.kind = nil
+                let source = shelf.cachedBrowsePage(favorites: favorites, filter: allFilter, seed: seed)?.items ?? (filter.kind == nil ? items : [])
+                let matched = source.filter { $0.kind == kind }
+                if !matched.isEmpty {
+                    currentPage = 1
+                    items = matched
+                    filter = nextFilter
+                    return
+                }
+            }
+            filter = nextFilter
         } label: {
             Text(kind?.label ?? "全部")
                 .font(.subheadline.weight(active ? .semibold : .medium))
@@ -720,11 +860,20 @@ struct BrowseView: View {
         let selection = filter
         let targetRevision = shelf.revision
         let clampedTarget = max(1, targetPage)
-        let keepExisting = preserveContent && selection == loadedFilter && !items.isEmpty
-        if !keepExisting { items = []; hasMore = false }
+        let cachedFirstPage = clampedTarget == 1 ? shelf.cachedBrowsePage(favorites: favorites, filter: selection, seed: seed) : nil
+        let alreadyShowingKindMatch = selection.kind != nil && !items.isEmpty && items.allSatisfy { $0.kind == selection.kind }
+        let keepExisting = (preserveContent && selection == loadedFilter && !items.isEmpty) || alreadyShowingKindMatch
+        if let cachedFirstPage, !keepExisting {
+            items = cachedFirstPage.items
+            total = cachedFirstPage.total
+            hasMore = cachedFirstPage.hasMore
+        } else if !keepExisting {
+            items = []
+            hasMore = false
+        }
         error = nil
         busy = true
-        refreshing = keepExisting
+        refreshing = keepExisting || cachedFirstPage != nil
         defer {
             if request == generation {
                 busy = false
@@ -760,7 +909,18 @@ struct BrowseView: View {
             total = filteredTotal
             let endOffset = cursor + decoded.count
             hasMore = !decoded.isEmpty && (filteredTotal.map { endOffset < $0 } ?? (decoded.count == pageSize))
+            if resolvedPage == 1 {
+                shelf.storeBrowsePage(
+                    Shelf.CachedBrowsePage(items: decoded, total: filteredTotal, hasMore: hasMore, revision: targetRevision),
+                    favorites: favorites,
+                    filter: selection,
+                    seed: seed
+                )
+            }
             shelf.prefetchCovers(decoded.prefix(16).compactMap(\.coverPath), resolution: tileResolution)
+            if resolvedPage == 1, selection.kind == nil {
+                shelf.warmupMediaKinds(favorites: favorites, baseFilter: selection, seed: seed, pageSize: pageSize, resolution: tileResolution)
+            }
         } catch {
             if request == generation && !Task.isCancelled { self.error = error.localizedDescription }
         }

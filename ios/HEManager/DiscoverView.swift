@@ -58,7 +58,7 @@ struct DiscoverView: View {
                     }
                     RandomShelf()
                 }.padding()
-            }.background(HETheme.page).navigationTitle("发现")
+            }.background(HETheme.page).heMiniAudioInset().navigationTitle("发现")
             .navigationDestination(item: $opened) { ExternalWorkDestination(provider: selected, work: $0) }
             .toolbar {
                 if shelf.api.identity?.account.isAdmin == true {

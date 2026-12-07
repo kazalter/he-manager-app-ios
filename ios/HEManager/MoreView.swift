@@ -91,6 +91,7 @@ struct MoreView: View {
                     }
                 }
             }
+            .heMiniAudioInset()
             .navigationTitle("更多")
             .alert("退出当前账号？", isPresented: $confirm) {
                 Button("取消", role: .cancel) {}

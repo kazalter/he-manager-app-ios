@@ -270,6 +270,21 @@ final class LibraryJourneyTests: XCTestCase {
         XCTAssertTrue(app.buttons["playlist-item-1"].waitForExistence(timeout: 5))
         keepScreenshot(app, name: "视频播放列表抽屉")
 
+        // Verify scrolling down or swiping horizontally inside the open playlist drawer does not
+        // dismiss the video or switch videos.
+        let listTop = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.68))
+        let listBottom = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.90))
+        listTop.press(forDuration: 0.05, thenDragTo: listBottom)
+        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertTrue(element("nativePlayer", in: app).exists, "展开播放列表时下滑不应退出视频")
+        XCTAssertTrue(app.staticTexts["播放列表"].exists)
+
+        let listRight = app.coordinate(withNormalizedOffset: CGVector(dx: 0.80, dy: 0.72))
+        let listLeft = app.coordinate(withNormalizedOffset: CGVector(dx: 0.20, dy: 0.72))
+        listRight.press(forDuration: 0.05, thenDragTo: listLeft)
+        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertTrue(app.staticTexts["播放列表"].exists, "展开播放列表时左右滑不应切换视频")
+
         let targetItem = startPosition == "1 / 2" ? "playlist-item-1" : "playlist-item-0"
         let expectedPosition = startPosition == "1 / 2" ? "2 / 2" : "1 / 2"
         app.buttons[targetItem].tap()

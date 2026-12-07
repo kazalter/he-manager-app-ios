@@ -278,6 +278,9 @@ struct VideoPlaylistDrawer: View {
     let onLoadMore: (() -> Void)?
     let onDismiss: () -> Void
 
+    @State private var headerDragOffset: CGFloat = 0
+    @State private var horizontalSwipeActive = false
+
     var body: some View {
         ZStack(alignment: isLandscape ? .trailing : .bottom) {
             Color.black.opacity(0.45)
@@ -286,66 +289,101 @@ struct VideoPlaylistDrawer: View {
                 .transition(.opacity)
 
             panelContent
+                .offset(y: isLandscape ? 0 : headerDragOffset)
                 .transition(isLandscape
                     ? .move(edge: .trailing).combined(with: .opacity)
                     : .move(edge: .bottom).combined(with: .opacity))
         }
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 18)
+                .onChanged { value in
+                    if abs(value.translation.width) > max(18, abs(value.translation.height) * 1.2) {
+                        horizontalSwipeActive = true
+                    }
+                }
+                .onEnded { _ in
+                    DispatchQueue.main.async {
+                        horizontalSwipeActive = false
+                    }
+                }
+        )
         .ignoresSafeArea()
     }
 
     private var panelContent: some View {
         VStack(spacing: 0) {
-            if !isLandscape {
-                Capsule()
-                    .fill(.white.opacity(0.32))
-                    .frame(width: 38, height: 4)
-                    .padding(.top, 10)
-                    .padding(.bottom, 6)
+            VStack(spacing: 0) {
+                if !isLandscape {
+                    Capsule()
+                        .fill(.white.opacity(0.32))
+                        .frame(width: 38, height: 4)
+                        .padding(.top, 10)
+                        .padding(.bottom, 6)
+                }
+
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("播放列表")
+                            .font(.headline.weight(.bold))
+                            .foregroundStyle(.white)
+                        Text("共 \(items.count)\(hasMore ? "+" : "") 部视频")
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.68))
+                            .monospacedDigit()
+                    }
+
+                    Spacer()
+
+                    Button {
+                        HEHaptics.selection()
+                        onCycleOrder()
+                    } label: {
+                        Label(playbackOrder.label, systemImage: playbackOrder.icon)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(.white.opacity(0.14), in: Capsule())
+                            .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
+                    }
+                    .buttonStyle(HETactileButtonStyle(scale: 0.95))
+
+                    Button {
+                        HEHaptics.light()
+                        onDismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.white.opacity(0.88))
+                            .frame(width: 30, height: 30)
+                            .background(.white.opacity(0.14), in: Circle())
+                    }
+                    .buttonStyle(HETactileButtonStyle(scale: 0.92))
+                    .accessibilityLabel("关闭播放列表")
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, isLandscape ? max(16, safeInsets.top + 10) : 8)
+                .padding(.bottom, 12)
             }
-
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("播放列表")
-                        .font(.headline.weight(.bold))
-                        .foregroundStyle(.white)
-                    Text("共 \(items.count)\(hasMore ? "+" : "") 部视频")
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.68))
-                        .monospacedDigit()
-                }
-
-                Spacer()
-
-                Button {
-                    HEHaptics.selection()
-                    onCycleOrder()
-                } label: {
-                    Label(playbackOrder.label, systemImage: playbackOrder.icon)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(.white.opacity(0.14), in: Capsule())
-                        .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
-                }
-                .buttonStyle(HETactileButtonStyle(scale: 0.95))
-
-                Button {
-                    HEHaptics.light()
-                    onDismiss()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(.white.opacity(0.88))
-                        .frame(width: 30, height: 30)
-                        .background(.white.opacity(0.14), in: Circle())
-                }
-                .buttonStyle(HETactileButtonStyle(scale: 0.92))
-                .accessibilityLabel("关闭播放列表")
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, isLandscape ? max(16, safeInsets.top + 10) : 8)
-            .padding(.bottom, 12)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 10)
+                    .onChanged { value in
+                        guard !isLandscape else { return }
+                        headerDragOffset = max(0, value.translation.height)
+                    }
+                    .onEnded { value in
+                        guard !isLandscape else { return }
+                        if value.translation.height > 75 || value.predictedEndTranslation.height > 140 {
+                            headerDragOffset = 0
+                            onDismiss()
+                        } else {
+                            withAnimation(HETheme.Motion.snappy) {
+                                headerDragOffset = 0
+                            }
+                        }
+                    }
+            )
 
             Divider().overlay(.white.opacity(0.14))
 
@@ -355,6 +393,7 @@ struct VideoPlaylistDrawer: View {
                         ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
                             let isPlaying = idx == currentIndex
                             Button {
+                                guard !horizontalSwipeActive else { return }
                                 HEHaptics.selection()
                                 onSelect(idx)
                             } label: {

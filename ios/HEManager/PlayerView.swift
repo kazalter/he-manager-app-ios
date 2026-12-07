@@ -34,7 +34,7 @@ enum VideoPlaybackOrder: String, CaseIterable {
     }
 }
 
-private struct AudioTrack: Decodable {
+struct AudioTrack: Decodable {
     let title: String
     let duration: Double?
     let lyrics: String?
@@ -100,10 +100,11 @@ private final class BackgroundProgressFlush {
 }
 
 @MainActor
-private final class Playback: ObservableObject {
+final class Playback: ObservableObject {
     private static weak var nowPlayingOwner: Playback?
 
     let player = AVPlayer()
+    @Published private(set) var currentMedia: Media?
     @Published private(set) var tracks: [AudioTrack] = []
     @Published private(set) var selected = 0
     @Published private(set) var loading = true
@@ -120,7 +121,9 @@ private final class Playback: ObservableObject {
 
     private let sessionID = UUID()
     private var durations: [Double?] = []
-    private var media: Media?
+    private var media: Media? {
+        didSet { currentMedia = media }
+    }
     private var shelf: Shelf?
     private var prefix: Double = 0
     private var periodic: Any?
@@ -143,6 +146,9 @@ private final class Playback: ObservableObject {
     private var legibleGroup: AVMediaSelectionGroup?
 
     private var track: AudioTrack? { tracks.indices.contains(selected) ? tracks[selected] : nil }
+    var currentTrackTitle: String {
+        track?.title ?? currentMedia?.title ?? ""
+    }
     var elapsed: Double {
         if let pendingSeek { return pendingSeek.seconds }
         let time = player.currentTime().seconds
@@ -728,7 +734,7 @@ struct PlayerView: View {
 
     @EnvironmentObject private var shelf: Shelf
     @Environment(\.scenePhase) private var phase
-    @StateObject private var playback = Playback()
+    @StateObject private var videoPlayback = Playback()
     @State private var attempt = 0
 
     init(
@@ -768,50 +774,11 @@ struct PlayerView: View {
     var body: some View {
         Group {
             if media.kind == .audio {
-                VStack(spacing: 0) {
-                    AudioDeck(media: media, playback: playback) { attempt += 1 }
-                    List(Array(playback.tracks.enumerated()), id: \.offset) { index, track in
-                        let isCurrent = index == playback.selected
-                        Button {
-                            HEHaptics.selection()
-                            Task { await playback.play(index: index) }
-                        } label: {
-                            HStack(spacing: 12) {
-                                Group {
-                                    if isCurrent {
-                                        Image(systemName: "waveform")
-                                            .font(.subheadline.weight(.semibold))
-                                            .foregroundStyle(Color.heAccent)
-                                            .symbolEffect(.variableColor.iterative, isActive: !playback.isPaused)
-                                    } else {
-                                        Text("\(index + 1)")
-                                            .font(.caption.weight(.semibold).monospacedDigit())
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
-                                .frame(width: 24)
-                                Text(track.title)
-                                    .font(.subheadline.weight(isCurrent ? .semibold : .regular))
-                                    .foregroundStyle(isCurrent ? Color.heAccent : .primary)
-                                    .lineLimit(2)
-                                Spacer()
-                                if let duration = track.duration, duration > 0, duration < Double(Int.max) {
-                                    Text(Int(duration).clockTime)
-                                        .font(.caption.monospacedDigit())
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            .padding(.vertical, 3)
-                        }
-                        .listRowBackground(isCurrent ? HETheme.accentFill.opacity(0.09) : Color.clear)
-                        .accessibilityIdentifier("track-\(index + 1)")
-                    }
-                    .listStyle(.plain)
-                }
+                AudioPlayerContent(media: media, playback: shelf.audioPlayback)
             } else {
                 VideoPlayerDeck(
                     media: media,
-                    playback: playback,
+                    playback: videoPlayback,
                     isActive: isActive,
                     positionText: positionText,
                     safeInsets: safeInsets,
@@ -829,21 +796,183 @@ struct PlayerView: View {
                 ) {
                     attempt += 1
                 }
+                .task(id: "\(media.id)/\(attempt)/\(isActive)") {
+                    videoPlayback.setPageActive(isActive)
+                    guard isActive else { return }
+                    // Stop any background audio before video takes over audio playback.
+                    if shelf.audioPlayback.currentMedia != nil {
+                        shelf.audioPlayback.stop()
+                    }
+                    if videoPlayback.isPrepared(for: media.id) {
+                        videoPlayback.resume()
+                    } else {
+                        await videoPlayback.prepare(media, shelf: shelf)
+                    }
+                }
+                .onChange(of: phase) { _, value in
+                    if value != .active { videoPlayback.save(force: true, enteringBackground: value == .background) }
+                }
+                .onDisappear { videoPlayback.stop() }
             }
         }
-        .task(id: "\(media.id)/\(attempt)/\(isActive)") {
-            playback.setPageActive(isActive)
-            guard isActive else { return }
-            if playback.isPrepared(for: media.id) {
-                playback.resume()
-            } else {
-                await playback.prepare(media, shelf: shelf)
+    }
+}
+
+/// Persistent audio player view bound to `shelf.audioPlayback` so audio keeps playing after
+/// leaving the screen, and returning to the same work reattaches seamlessly without restarting.
+private struct AudioPlayerContent: View {
+    let media: Media
+    @ObservedObject var playback: Playback
+    @EnvironmentObject private var shelf: Shelf
+    @Environment(\.scenePhase) private var phase
+    @State private var attempt = 0
+
+    var body: some View {
+        VStack(spacing: 0) {
+            AudioDeck(media: media, playback: playback) { attempt += 1 }
+            List(Array(playback.tracks.enumerated()), id: \.offset) { index, track in
+                let isCurrent = index == playback.selected
+                Button {
+                    HEHaptics.selection()
+                    Task { await playback.play(index: index) }
+                } label: {
+                    HStack(spacing: 12) {
+                        Group {
+                            if isCurrent {
+                                Image(systemName: "waveform")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(Color.heAccent)
+                                    .symbolEffect(.variableColor.iterative, isActive: !playback.isPaused)
+                            } else {
+                                Text("\(index + 1)")
+                                    .font(.caption.weight(.semibold).monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .frame(width: 24)
+                        Text(track.title)
+                            .font(.subheadline.weight(isCurrent ? .semibold : .regular))
+                            .foregroundStyle(isCurrent ? Color.heAccent : .primary)
+                            .lineLimit(2)
+                        Spacer()
+                        if let duration = track.duration, duration > 0, duration < Double(Int.max) {
+                            Text(Int(duration).clockTime)
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 3)
+                }
+                .listRowBackground(isCurrent ? HETheme.accentFill.opacity(0.09) : Color.clear)
+                .accessibilityIdentifier("track-\(index + 1)")
             }
+            .listStyle(.plain)
+        }
+        .task(id: "\(media.id)/\(attempt)") {
+            playback.setPageActive(true)
+            if playback.isPrepared(for: media.id) {
+                return
+            }
+            await playback.prepare(media, shelf: shelf)
         }
         .onChange(of: phase) { _, value in
             if value != .active { playback.save(force: true, enteringBackground: value == .background) }
         }
-        .onDisappear { playback.stop() }
+        .onDisappear {
+            // Persist current progress on exit while letting audio keep playing in the background.
+            playback.save(force: true)
+        }
+    }
+}
+
+/// Floating Apple Music-style mini bar shown above the tab bar whenever audio continues playing
+/// after leaving the audio player screen.
+struct MiniAudioPlayerBar: View {
+    @ObservedObject var playback: Playback
+    let onOpen: (Media) -> Void
+
+    var body: some View {
+        if let media = playback.currentMedia, media.kind == .audio {
+            HStack(spacing: 11) {
+                Button {
+                    HEHaptics.light()
+                    onOpen(media)
+                } label: {
+                    HStack(spacing: 11) {
+                        Cover(name: media.coverPath, kind: .audio, resolution: .thumb)
+                            .frame(width: 40, height: 40)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(HETheme.border, lineWidth: 0.5)
+                            )
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 5) {
+                                Image(systemName: "waveform")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(Color.heAccent)
+                                    .symbolEffect(.variableColor.iterative, isActive: !playback.isPaused)
+                                Text(playback.currentTrackTitle)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                            }
+                            Text(media.artist?.isEmpty == false ? (media.artist ?? media.title) : media.title)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("mini-audio-open")
+                .accessibilityLabel("返回正在播放的音频：\(playback.currentTrackTitle)")
+
+                Button {
+                    HEHaptics.medium()
+                    playback.toggle()
+                } label: {
+                    Image(systemName: playback.isPaused ? "play.fill" : "pause.fill")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 36, height: 36)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(HETactileButtonStyle(scale: 0.90))
+                .accessibilityIdentifier("mini-audio-toggle")
+                .accessibilityLabel(playback.isPaused ? "继续播放音频" : "暂停音频")
+
+                Button {
+                    HEHaptics.light()
+                    withAnimation(HETheme.Motion.snappy) {
+                        playback.stop()
+                    }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 30, height: 30)
+                        .background(HETheme.fill, in: Circle())
+                }
+                .buttonStyle(HETactileButtonStyle(scale: 0.90))
+                .accessibilityIdentifier("mini-audio-stop")
+                .accessibilityLabel("停止音频播放")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(HETheme.border, lineWidth: 0.6)
+            )
+            .shadow(color: .black.opacity(0.10), radius: 10, y: 3)
+            .padding(.horizontal, 12)
+            .padding(.bottom, 6)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
     }
 }
 
@@ -972,6 +1101,12 @@ private struct VideoPlayerDeck: View {
 
     private var effectiveChromeVisible: Bool {
         (!isLocked && showControls) || playback.problem != nil
+    }
+
+    /// Blocks stage pull-to-dismiss, edge back swipe, and horizontal video paging whenever
+    /// screen lock is active OR the playlist drawer is expanded.
+    private var blocksStageGestures: Bool {
+        isLocked || showPlaylist
     }
 
     var body: some View {
@@ -1155,13 +1290,13 @@ private struct VideoPlayerDeck: View {
         .onChange(of: effectiveChromeVisible, initial: true) { _, visible in
             if isActive { onChromeChange?(visible) }
         }
-        .onChange(of: isLocked) { _, locked in
-            if isActive { onLockChange?(locked) }
+        .onChange(of: blocksStageGestures, initial: true) { _, blocked in
+            if isActive { onLockChange?(blocked) }
         }
         .onChange(of: isActive) { _, active in
             if active {
                 onChromeChange?(effectiveChromeVisible)
-                onLockChange?(isLocked)
+                onLockChange?(blocksStageGestures)
                 if showControls && !showPlaylist { scheduleAutoHide() }
             } else {
                 cancelAutoHide()
@@ -1173,8 +1308,8 @@ private struct VideoPlayerDeck: View {
                 if isLocked {
                     isLocked = false
                     showUnlockButton = false
-                    onLockChange?(false)
                 }
+                onLockChange?(false)
             }
         }
         .onChange(of: playback.isPaused) { _, paused in
@@ -1213,8 +1348,9 @@ private struct VideoPlayerDeck: View {
             sleepTask?.cancel()
             pip.detach()
             endSpeedBoost()
-            if isLocked {
+            if isLocked || showPlaylist {
                 isLocked = false
+                showPlaylist = false
                 onLockChange?(false)
             }
         }

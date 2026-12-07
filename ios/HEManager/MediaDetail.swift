@@ -1066,7 +1066,16 @@ private struct MediaStage: View {
                         .navigationBarTitleDisplayMode(.inline)
                         .toolbar {
                             ToolbarItem(placement: .cancellationAction) {
-                                Button("完成", action: dismissStage).accessibilityIdentifier("closeViewer")
+                                Button {
+                                    HEHaptics.light()
+                                    shelf.audioPlayback.save(force: true)
+                                    dismissStage()
+                                } label: {
+                                    Image(systemName: "chevron.left")
+                                        .font(.system(size: 16, weight: .semibold))
+                                }
+                                .accessibilityIdentifier("closeViewer")
+                                .accessibilityLabel("返回")
                             }
                         }
                 }
@@ -1118,6 +1127,11 @@ private struct MediaStage: View {
                         api: shelf.api,
                         allowBefore: !(current.kind == .image && imageStrip)
                     )
+                }
+                .onChange(of: stageLocked) { _, locked in
+                    if locked, motion.drag != .none, !motion.dismissing {
+                        settle()
+                    }
                 }
                 .onChange(of: session.index) { _, _ in
                     imageZoomed = false
@@ -1291,10 +1305,12 @@ private struct MediaStage: View {
     private var pullDownGesture: some Gesture {
         DragGesture(minimumDistance: 24)
             .onChanged { value in
-                guard !motion.dismissing else { return }
+                guard !motion.dismissing, canPullDownToDismiss else {
+                    if motion.drag == .pull { settle() }
+                    return
+                }
                 if motion.drag == .none {
-                    guard canPullDownToDismiss,
-                          value.translation.height > 18,
+                    guard value.translation.height > 18,
                           value.translation.height > abs(value.translation.width) * 1.6 else { return }
                     motion.drag = .pull
                     // Start from where the gesture was recognized so the picture does not jump.
@@ -1306,6 +1322,10 @@ private struct MediaStage: View {
             }
             .onEnded { value in
                 guard motion.drag == .pull, !motion.dismissing else { return }
+                guard canPullDownToDismiss else {
+                    settle()
+                    return
+                }
                 let travelled = value.translation.height - motion.pullOrigin.height
                 let predicted = value.predictedEndTranslation.height - motion.pullOrigin.height
                 if travelled > 110 || (predicted > 220 && value.velocity.height > 0) {
