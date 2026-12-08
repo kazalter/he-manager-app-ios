@@ -258,6 +258,8 @@ final class LibraryJourneyTests: XCTestCase {
         }
 
         revealControls()
+        let pause = app.buttons["暂停"].firstMatch
+        if pause.exists { pause.tap() }
         keepScreenshot(app, name: "美化后视频播放器控件")
         XCTAssertTrue(app.buttons["video-favorite-toggle"].exists)
         XCTAssertTrue(app.buttons["video-more-menu"].exists)
@@ -635,7 +637,7 @@ final class LibraryJourneyTests: XCTestCase {
     }
 
     @MainActor func testNativePawchiveJourney() async throws {
-        let app = try await startFixture(readyMediaID: nil)
+        let app = try await startFixture(readyMediaID: nil, extraArguments: ["-videoPlaybackOrder", "pauseAtEnd"])
 
         switchTab("发现", in: app)
         let pawCatalog = element("external-catalog-Pawchive", in: app)
@@ -719,7 +721,7 @@ final class LibraryJourneyTests: XCTestCase {
         let clip = app.staticTexts["clip.mp4"]
         XCTAssertTrue(waitAndScrollDownTo(clip, in: app, timeout: 10, maxSwipes: 5))
         clip.tap()
-        let player = element("nativePlayer", in: app)
+        let player = element("pawchiveActiveVideo", in: app)
         XCTAssertTrue(player.waitForExistence(timeout: 8))
         XCTAssertEqual(player.frame.minY, app.frame.minY, accuracy: 4)
         XCTAssertEqual(player.frame.maxY, app.frame.maxY, accuracy: 4)
@@ -812,7 +814,7 @@ final class LibraryJourneyTests: XCTestCase {
     }
 
     @MainActor func testPawchiveMixedReader() async throws {
-        let app = try await startFixture(readyMediaID: nil)
+        let app = try await startFixture(readyMediaID: nil, extraArguments: ["-videoPlaybackOrder", "pauseAtEnd"])
         switchTab("发现", in: app)
         element("external-catalog-Pawchive", in: app).tap()
         XCTAssertTrue(element("pawchive-view", in: app).waitForExistence(timeout: 10))

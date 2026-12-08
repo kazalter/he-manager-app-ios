@@ -2844,6 +2844,7 @@ private struct PawchiveMediaReaderView: View {
             isActive: slide.id == session.currentID,
             positionText: slide.position,
             safeInsets: safeInsets,
+            surfaceAccessibilityID: slide.id == session.currentID ? "pawchiveActiveVideo" : "pawchiveAdjacentVideo",
             onClose: dismissViewer,
             onChromeChange: { visible in
                 if slide.id == session.currentID { videoChromeVisible = visible }
@@ -2854,7 +2855,6 @@ private struct PawchiveMediaReaderView: View {
             onVideoEnded: canAdvance ? { order in advanceAfterVideo(slide.id, order: order) } : nil
         )
         .environmentObject(shelf)
-        .accessibilityIdentifier(slide.id == session.currentID ? "pawchiveActiveVideo" : "pawchiveAdjacentVideo")
     }
 
     private var topOverlay: some View {

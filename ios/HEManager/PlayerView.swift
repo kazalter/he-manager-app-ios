@@ -790,6 +790,7 @@ struct PlayerView: View {
     var onSelectPlaylistIndex: ((Int) -> Void)? = nil
     var onLoadMorePlaylist: (() -> Void)? = nil
     var onFavoriteChanged: ((Bool) -> Void)? = nil
+    private var surfaceAccessibilityID = "nativePlayer"
 
     @EnvironmentObject private var shelf: Shelf
     @Environment(\.scenePhase) private var phase
@@ -831,12 +832,14 @@ struct PlayerView: View {
     }
 
     init(videoURL: URL, title: String, artist: String?, isActive: Bool, positionText: String?, safeInsets: EdgeInsets,
+         surfaceAccessibilityID: String,
          onClose: @escaping () -> Void, onChromeChange: @escaping (Bool) -> Void,
          onLockChange: @escaping (Bool) -> Void, onVideoEnded: ((VideoPlaybackOrder) -> Void)?) {
         self.source = .remoteVideo(url: videoURL, title: title, artist: artist)
         self.isActive = isActive
         self.positionText = positionText
         self.safeInsets = safeInsets
+        self.surfaceAccessibilityID = surfaceAccessibilityID
         self.onClose = onClose
         self.onChromeChange = onChromeChange
         self.onLockChange = onLockChange
@@ -854,6 +857,7 @@ struct PlayerView: View {
                     isActive: isActive,
                     positionText: positionText,
                     safeInsets: safeInsets,
+                    surfaceAccessibilityID: surfaceAccessibilityID,
                     playlistItems: playlistItems,
                     playlistIndex: playlistIndex,
                     hasMorePlaylist: hasMorePlaylist,
@@ -1074,6 +1078,7 @@ private struct VideoPlayerDeck: View {
     let isActive: Bool
     let positionText: String?
     let safeInsets: EdgeInsets
+    let surfaceAccessibilityID: String
     let playlistItems: [Media]
     let playlistIndex: Int
     let hasMorePlaylist: Bool
@@ -1125,6 +1130,7 @@ private struct VideoPlayerDeck: View {
         isActive: Bool,
         positionText: String?,
         safeInsets: EdgeInsets,
+        surfaceAccessibilityID: String,
         playlistItems: [Media],
         playlistIndex: Int,
         hasMorePlaylist: Bool,
@@ -1143,6 +1149,7 @@ private struct VideoPlayerDeck: View {
         self.isActive = isActive
         self.positionText = positionText
         self.safeInsets = safeInsets
+        self.surfaceAccessibilityID = surfaceAccessibilityID
         self.playlistItems = playlistItems
         self.playlistIndex = playlistIndex
         self.hasMorePlaylist = hasMorePlaylist
@@ -1207,7 +1214,7 @@ private struct VideoPlayerDeck: View {
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .ignoresSafeArea()
-            .accessibilityIdentifier("nativePlayer")
+            .accessibilityIdentifier(surfaceAccessibilityID)
 
             if (playback.loading || playback.isBuffering) && playback.problem == nil {
                 VStack(spacing: 8) {
