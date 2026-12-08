@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import WebKit
 
 enum AppTab: Hashable {
@@ -378,6 +379,50 @@ struct Filter: Equatable {
     }
 }
 
+private struct MediaKindTabBar: UIViewRepresentable {
+    @Binding var selection: MediaKind?
+    private static let kinds: [MediaKind?] = [nil] + MediaKind.allCases.map(Optional.some)
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(selection: $selection)
+    }
+
+    func makeUIView(context: Context) -> UITabBar {
+        let bar = UITabBar()
+        bar.delegate = context.coordinator
+        bar.tintColor = UIColor(.heAccent)
+        bar.accessibilityIdentifier = "library-media-kind"
+        bar.items = Self.kinds.enumerated().map { index, kind in
+            UITabBarItem(
+                title: kind?.label ?? "全部",
+                image: UIImage(systemName: kind?.icon ?? "rectangle.stack"),
+                tag: index
+            )
+        }
+        return bar
+    }
+
+    func updateUIView(_ bar: UITabBar, context: Context) {
+        context.coordinator.selection = $selection
+        let item = bar.items?.first { Self.kinds[$0.tag] == selection }
+        if bar.selectedItem !== item {
+            bar.selectedItem = item
+        }
+    }
+
+    final class Coordinator: NSObject, UITabBarDelegate {
+        var selection: Binding<MediaKind?>
+
+        init(selection: Binding<MediaKind?>) {
+            self.selection = selection
+        }
+
+        func tabBar(_ tabBar: UITabBar, didSelect item: UITabBarItem) {
+            selection.wrappedValue = MediaKindTabBar.kinds[item.tag]
+        }
+    }
+}
+
 /// Isolated grid view that does not subscribe to `Shelf` directly, so typing or unrelated state
 /// changes never force SwiftUI to re-evaluate visible gallery tiles.
 private struct BrowseGalleryGrid: View {
@@ -470,13 +515,19 @@ struct BrowseView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: HETheme.Space.stack) {
                         Color.clear.frame(height: 0).id("browse-top")
+                        if !favorites {
+                            mediaKindSwitcher
+                                .padding(.horizontal)
+                        }
                         if let spotlight {
                             spotlightSection(spotlight)
                         }
 
-                        kindChipRow
-                            .padding(.horizontal)
-                            .animation(HETheme.Motion.snappy, value: filter.kind)
+                        if favorites {
+                            kindChipRow
+                                .padding(.horizontal)
+                                .animation(HETheme.Motion.snappy, value: filter.kind)
+                        }
 
                         controlsRow(scrollProxy: scrollProxy)
                             .padding(.horizontal)
@@ -673,6 +724,24 @@ struct BrowseView: View {
         }
     }
 
+    @ViewBuilder private var mediaKindSwitcher: some View {
+        let selection = Binding(get: { filter.kind }, set: selectMediaKind)
+        if #available(iOS 26.0, *) {
+            MediaKindTabBar(selection: selection)
+                .frame(height: 64)
+        } else {
+            Picker("媒体类型", selection: selection) {
+                Text("全部").tag(nil as MediaKind?)
+                ForEach(MediaKind.allCases, id: \.self) { kind in
+                    Text(kind.label).tag(kind as MediaKind?)
+                }
+            }
+            .pickerStyle(.segmented)
+            .controlSize(.large)
+            .accessibilityIdentifier("library-media-kind")
+        }
+    }
+
     private var kindChipRow: some View {
         HStack(spacing: 5) {
             kindChip(nil)
@@ -686,37 +755,7 @@ struct BrowseView: View {
     private func kindChip(_ kind: MediaKind?) -> some View {
         let active = filter.kind == kind
         return Button {
-            guard filter.kind != kind else { return }
-            HEHaptics.selection()
-            var nextFilter = filter
-            nextFilter.kind = kind
-            if let cached = shelf.cachedBrowsePage(favorites: favorites, filter: nextFilter, seed: seed) {
-                // Synchronous swap from pre-warmed memory cache with zero opacity fade-to-black dip.
-                currentPage = 1
-                items = cached.items
-                total = cached.total
-                hasMore = cached.hasMore
-                loadedFilter = nextFilter
-                loadedRevision = cached.revision
-                error = nil
-                filter = nextFilter
-                return
-            }
-            // Instant client-side pre-filter from currently loaded "全部" items when first switching
-            // before background warmup completes, eliminating empty/black screen flash.
-            if let kind {
-                var allFilter = nextFilter
-                allFilter.kind = nil
-                let source = shelf.cachedBrowsePage(favorites: favorites, filter: allFilter, seed: seed)?.items ?? (filter.kind == nil ? items : [])
-                let matched = source.filter { $0.kind == kind }
-                if !matched.isEmpty {
-                    currentPage = 1
-                    items = matched
-                    filter = nextFilter
-                    return
-                }
-            }
-            filter = nextFilter
+            selectMediaKind(kind)
         } label: {
             Text(kind?.label ?? "全部")
                 .font(.subheadline.weight(active ? .semibold : .medium))
@@ -736,6 +775,40 @@ struct BrowseView: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    private func selectMediaKind(_ kind: MediaKind?) {
+        guard filter.kind != kind else { return }
+        HEHaptics.selection()
+        var nextFilter = filter
+        nextFilter.kind = kind
+        if let cached = shelf.cachedBrowsePage(favorites: favorites, filter: nextFilter, seed: seed) {
+            // Synchronous swap from pre-warmed memory cache with zero opacity fade-to-black dip.
+            currentPage = 1
+            items = cached.items
+            total = cached.total
+            hasMore = cached.hasMore
+            loadedFilter = nextFilter
+            loadedRevision = cached.revision
+            error = nil
+            filter = nextFilter
+            return
+        }
+        // Instant client-side pre-filter from currently loaded "全部" items when first switching
+        // before background warmup completes, eliminating empty/black screen flash.
+        if let kind {
+            var allFilter = nextFilter
+            allFilter.kind = nil
+            let source = shelf.cachedBrowsePage(favorites: favorites, filter: allFilter, seed: seed)?.items ?? (filter.kind == nil ? items : [])
+            let matched = source.filter { $0.kind == kind }
+            if !matched.isEmpty {
+                currentPage = 1
+                items = matched
+                filter = nextFilter
+                return
+            }
+        }
+        filter = nextFilter
     }
 
     private func controlsRow(scrollProxy: ScrollViewProxy) -> some View {

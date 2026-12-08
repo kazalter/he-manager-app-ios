@@ -72,8 +72,9 @@ struct DiscoverView: View {
                             onPageChanged: { proxy.scrollTo("synced-favorites-top", anchor: .top) }
                         ) { opened = $0 }.id(selected)
                     }
+                } else {
+                    ContentUnavailableView("暂无发现内容", systemImage: "safari")
                 }
-                RandomShelf()
             }.padding()
         }
     }
@@ -317,45 +318,5 @@ struct ExternalWorkGridCard: View {
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .contentShape(Rectangle())
-    }
-}
-
-private struct RandomShelf: View {
-    @EnvironmentObject private var shelf: Shelf
-    @State private var works: [Media] = []
-    @State private var seed = Int.random(in: 1...999_999)
-    @State private var busy = false
-    @State private var message: String?
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HESectionHeader(title: "随机漫游") {
-                Button {
-                    HEHaptics.light()
-                    seed = Int.random(in: 1...999_999)
-                } label: {
-                    Label("换一批", systemImage: "shuffle")
-                        .font(.subheadline.weight(.medium))
-                        .symbolEffect(.bounce, value: seed)
-                }
-            }
-            if let message { RetryView(message: message) { seed += 1 } }
-            else if busy { ProgressView().frame(maxWidth: .infinity) }
-            else if works.isEmpty { ContentUnavailableView("媒体库暂无作品", systemImage: "photo.stack") }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 142), spacing: 12)], alignment: .leading, spacing: 16) {
-                ForEach(works) { item in
-                    NavigationLink { MediaDetail(id: item.id, neighbors: works) } label: {
-                        GalleryTile(item: item, list: false, resolution: .grid).equatable()
-                    }
-                    .buttonStyle(HETactileButtonStyle(scale: 0.97))
-                }
-            }
-        }.task(id: seed) {
-            busy = true; message = nil
-            do {
-                let result = try await shelf.api.get([Media].self, "mobile/media", query: [.init(name: "sort", value: "random"), .init(name: "seed", value: String(seed)), .init(name: "limit", value: "12")])
-                try Task.checkCancellation(); works = result
-            } catch { if !Task.isCancelled { message = error.localizedDescription } }
-            if !Task.isCancelled { busy = false }
-        }
     }
 }

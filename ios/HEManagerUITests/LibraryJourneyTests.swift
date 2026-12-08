@@ -3,6 +3,44 @@ import XCTest
 final class LibraryJourneyTests: XCTestCase {
     private let endpoint = ProcessInfo.processInfo.environment["HE_FIXTURE_ENDPOINT"] ?? "http://127.0.0.1:18642"
 
+    @MainActor func testLibraryMediaKindSwitcher() async throws {
+        let app = try await startFixture()
+        switchTab("媒体库", in: app)
+        let switcher = if #available(iOS 26.0, *) {
+            app.tabBars["library-media-kind"]
+        } else {
+            app.segmentedControls["library-media-kind"]
+        }
+        XCTAssertTrue(switcher.waitForExistence(timeout: 5))
+        let all = switcher.buttons["全部"]
+        XCTAssertTrue(all.isSelected)
+        let switcherTop = switcher.frame.minY
+        keepScreenshot(app, name: "媒体库-全部")
+
+        let kinds = [("视频", 2), ("漫画", 4), ("图片", 3), ("音频", 1)]
+        for (label, id) in kinds {
+            let segment = switcher.buttons[label]
+            segment.tap()
+            XCTAssertTrue(segment.isSelected)
+            XCTAssertFalse(all.isSelected)
+            XCTAssertEqual(switcher.frame.minY, switcherTop, accuracy: 1)
+            XCTAssertTrue(app.buttons["media-\(id)"].waitForExistence(timeout: 8))
+            for (_, otherID) in kinds where otherID != id {
+                XCTAssertFalse(app.buttons["media-\(otherID)"].exists)
+            }
+        }
+        keepScreenshot(app, name: "媒体库-音频")
+
+        for (label, _) in kinds.reversed() {
+            switcher.buttons[label].tap()
+        }
+        all.tap()
+        XCTAssertTrue(all.isSelected)
+        XCTAssertTrue(app.buttons["media-4"].waitForExistence(timeout: 8))
+        XCTAssertTrue(scrollDownTo(app.buttons["media-2"], in: app, maxSwipes: 3))
+        signOutFromMore(app)
+    }
+
     @MainActor func testLibraryJourney() async throws {
         guard (try? await URLSession.shared.data(from: URL(string: endpoint + "/auth/status")!)) != nil else {
             throw XCTSkip("先运行 Tests/serve_fixture.py 以启动独立测试库。")
@@ -48,7 +86,9 @@ final class LibraryJourneyTests: XCTestCase {
         app.buttons["应用"].tap()
         XCTAssertTrue(book.waitForExistence(timeout: 8))
         XCTAssertFalse(app.buttons["media-2"].exists)
-        app.buttons["清除 1 项筛选"].tap()
+        let clearFilters = app.buttons["清除 1 项筛选"]
+        clearFilters.tap()
+        XCTAssertTrue(waitForDisappearance(clearFilters, timeout: 8))
         app.buttons["显示方式"].tap()
         app.buttons["2 列海报"].tap()
         app.buttons["漫画"].tap()
@@ -553,7 +593,8 @@ final class LibraryJourneyTests: XCTestCase {
         signOutFromMore(app)
         try enterFixture(app, username: "ios-reader")
         switchTab("发现", in: app)
-        XCTAssertTrue(app.staticTexts["随机漫游"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["暂无发现内容"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.staticTexts["随机漫游"].exists)
         XCTAssertFalse(element("external-catalog-WNACG", in: app).exists)
         XCTAssertFalse(app.navigationBars.buttons["下载任务"].exists)
         switchTab("更多", in: app)
@@ -776,6 +817,12 @@ final class LibraryJourneyTests: XCTestCase {
         switchTab("发现", in: app)
         let discoverDisplay = element("discover-synced-display-mode", in: app)
         XCTAssertTrue(discoverDisplay.waitForExistence(timeout: 8))
+        for catalog in ["WNACG", "X", "ASMR", "Pawchive"] {
+            XCTAssertTrue(element("external-catalog-\(catalog)", in: app).exists)
+        }
+        XCTAssertFalse(app.staticTexts["随机漫游"].exists)
+        XCTAssertFalse(app.buttons["换一批"].exists)
+        keepScreenshot(app, name: "发现-来源和已同步收藏")
         discoverDisplay.tap()
         app.buttons["2 列网格"].tap()
         discoverDisplay.tap()
