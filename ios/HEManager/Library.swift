@@ -531,7 +531,7 @@ struct BrowseView: View {
                             PaginationBar(
                                 currentPage: currentPage,
                                 totalPages: totalPages,
-                                hasMore: hasMore,
+                                totalIsKnown: total != nil || !hasMore,
                                 busy: busy
                             ) { targetPage in
                                 currentPage = targetPage

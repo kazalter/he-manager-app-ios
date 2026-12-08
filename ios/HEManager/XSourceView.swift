@@ -28,7 +28,10 @@ struct XSourceView: View {
 
     @State private var posts: [XPost] = []
     @State private var totalPostsCount: Int?
-    @State private var nextOffset = 0
+    @State private var currentPage = 1
+    @State private var requestedPage = 1
+    @State private var loadedPostQuery: PostQuery?
+    @State private var postRequest = UUID()
     @State private var hasMore = false
     @State private var statusFilter: XPostStatusFilter = .all
     @State private var search = ""
@@ -41,7 +44,7 @@ struct XSourceView: View {
     @State private var lastCompletedPostsCount = 0
 
     @State private var selecting = false
-    @State private var selectedPostIDs: Set<Int> = []
+    @State private var postSelection: [Int: XPost] = [:]
     @State private var showingSettings = false
     @State private var showingAddSource = false
     @State private var showingArchivePicker = false
@@ -80,11 +83,13 @@ struct XSourceView: View {
         return importJob.jobId
     }
 
-    private var selectedPosts: [XPost] {
-        posts.filter { selectedPostIDs.contains($0.id) }
+    private static let postsPageSize = 50
+    private var postsPageCount: Int {
+        totalPostsCount.map { PaginationBar.pageCount(for: $0, pageSize: Self.postsPageSize) } ??
+            (currentPage + (hasMore ? 1 : 0))
     }
 
-    var body: some View {
+    private func sourceList(_ proxy: ScrollViewProxy) -> some View {
         List {
             if let sourceProblem {
                 Section {
@@ -162,6 +167,11 @@ struct XSourceView: View {
                 ProgressView("读取 X 来源")
             }
         }
+        .onChange(of: currentPage) { _, _ in proxy.scrollTo("x-posts-top", anchor: .top) }
+    }
+
+    var body: some View {
+        ScrollViewReader { proxy in sourceList(proxy) }
         .accessibilityIdentifier("x-source-view")
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle("X")
@@ -170,7 +180,7 @@ struct XSourceView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if selecting, let source {
                 XSelectionActionBar(
-                    selectedCount: selectedPostIDs.count,
+                    selectedCount: postSelection.count,
                     directory: source.downloadRootPath
                 ) {
                     importSheetMode = inferredSelectionMode()
@@ -200,14 +210,14 @@ struct XSourceView: View {
                     source: source,
                     stats: stats,
                     initialMode: mode,
-                    selectedCount: selecting ? selectedPostIDs.count : nil
+                    selectedCount: selecting ? postSelection.count : nil
                 ) { updatedSource, startedJob in
                     applyUpdatedSource(updatedSource)
                     importJob = startedJob
                     lastCompletedPostsCount = startedJob.completedPosts
                     XJobHistoryStore.recordImportJob(startedJob, sourceName: updatedSource.name, for: shelf.api)
                     selecting = false
-                    selectedPostIDs.removeAll()
+                    postSelection.removeAll()
                     openedJob = JobNavTarget(jobID: startedJob.jobId, sourceName: updatedSource.name)
                 }
             }
@@ -221,7 +231,7 @@ struct XSourceView: View {
         }
         .onChange(of: sourceID) { _, newID in
             selecting = false
-            selectedPostIDs.removeAll()
+            postSelection.removeAll()
             uploadResult = nil
             if let newID {
                 Task { await refreshStatsAndActiveJobs(for: newID) }
@@ -233,7 +243,9 @@ struct XSourceView: View {
             }
         }
         .task { await loadSourcesAndJobs() }
-        .task(id: postQuery) { await loadPosts(for: postQuery, offset: 0) }
+        .task(id: postQuery) {
+            if loadedPostQuery != postQuery { await loadPosts(for: postQuery, page: 1) }
+        }
         .task(id: pollingSyncJobID) {
             guard let jobID = pollingSyncJobID else { return }
             while !Task.isCancelled {
@@ -266,7 +278,7 @@ struct XSourceView: View {
             if source != nil {
                 Button(selecting ? "完成" : "选择") {
                     selecting.toggle()
-                    selectedPostIDs.removeAll()
+                    postSelection.removeAll()
                 }
                 .accessibilityIdentifier("x-select-toggle")
             }
@@ -561,14 +573,10 @@ struct XSourceView: View {
                 ForEach(filteredPosts) { post in
                     if selecting {
                         Button {
-                            if selectedPostIDs.contains(post.id) {
-                                selectedPostIDs.remove(post.id)
-                            } else {
-                                selectedPostIDs.insert(post.id)
-                            }
+                            togglePostSelection(post)
                         } label: {
                             HStack(spacing: 12) {
-                                Image(systemName: selectedPostIDs.contains(post.id) ? "checkmark.circle.fill" : "circle")
+                                Image(systemName: postSelection[post.id] != nil ? "checkmark.circle.fill" : "circle")
                                     .font(.title3)
                                     .foregroundStyle(post.canSelectForImport ? Color.heAccent : Color.secondary.opacity(0.4))
                                     .accessibilityHidden(true)
@@ -577,7 +585,7 @@ struct XSourceView: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(!post.canSelectForImport)
-                        .accessibilityAddTraits(selectedPostIDs.contains(post.id) ? .isSelected : [])
+                        .accessibilityAddTraits(postSelection[post.id] != nil ? .isSelected : [])
                         .accessibilityIdentifier("x-select-\(post.id)")
                     } else {
                         HStack(spacing: 8) {
@@ -630,41 +638,27 @@ struct XSourceView: View {
             }
 
             if let postsProblem {
-                RetryView(message: postsProblem) {
-                    reloadToken += 1
-                }
+                RetryView(message: postsProblem) { Task { await loadPosts(for: postQuery, page: requestedPage) } }
             } else if loadingPosts {
                 ProgressView("读取帖子")
                     .font(.footnote)
             } else if filteredPosts.isEmpty {
                 ContentUnavailableView(
-                    search.isEmpty ? "暂无帖子记录" : "没有匹配的帖子",
+                    search.isEmpty ? "暂无帖子记录" : "本页没有匹配的帖子",
                     systemImage: search.isEmpty ? "tray" : "magnifyingglass",
-                    description: Text(search.isEmpty ? "同步最新收藏或上传 X 数据归档后会显示在这里。" : "可以尝试切换状态筛选或载入更多帖子。")
+                    description: Text(search.isEmpty ? "同步最新收藏或上传 X 数据归档后会显示在这里。" : "可以尝试切换状态筛选或查看其他页。")
                 )
             }
 
-            if hasMore, !loadingPosts {
-                Button {
-                    let query = postQuery
-                    let offset = nextOffset
-                    Task { await loadPosts(for: query, offset: offset) }
-                } label: {
-                    HStack {
-                        Text("载入更多")
-                        Spacer()
-                        if let totalPostsCount {
-                            Text("已加载 \(posts.count) / \(totalPostsCount)")
-                                .font(.caption)
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
-                        }
-                    }
+            if postsPageCount > 1 {
+                PaginationBar(currentPage: currentPage, totalPages: postsPageCount,
+                              totalIsKnown: totalPostsCount != nil || !hasMore, busy: loadingPosts) { page in
+                    Task { await loadPosts(for: postQuery, page: page) }
                 }
             }
         } header: {
             HStack {
-                Text("帖子记录")
+                Text("帖子记录").id("x-posts-top")
                 if let totalPostsCount {
                     Text("(\(totalPostsCount))")
                         .monospacedDigit()
@@ -679,17 +673,13 @@ struct XSourceView: View {
     private func xPostGridCell(_ post: XPost) -> some View {
         if selecting {
             Button {
-                if selectedPostIDs.contains(post.id) {
-                    selectedPostIDs.remove(post.id)
-                } else {
-                    selectedPostIDs.insert(post.id)
-                }
+                togglePostSelection(post)
             } label: {
-                XPostGridCard(post: post, selectionState: selectedPostIDs.contains(post.id))
+                XPostGridCard(post: post, selectionState: postSelection[post.id] != nil)
             }
             .buttonStyle(.borderless)
             .disabled(!post.canSelectForImport)
-            .accessibilityAddTraits(selectedPostIDs.contains(post.id) ? .isSelected : [])
+            .accessibilityAddTraits(postSelection[post.id] != nil ? .isSelected : [])
             .accessibilityIdentifier("x-select-\(post.id)")
         } else {
             Button {
@@ -715,8 +705,12 @@ struct XSourceView: View {
         reloadToken += 1
     }
 
+    private func togglePostSelection(_ post: XPost) {
+        if postSelection.removeValue(forKey: post.id) == nil { postSelection[post.id] = post }
+    }
+
     private func inferredSelectionMode() -> XImportStartMode {
-        let picked = selectedPosts
+        let picked = postSelection.values
         guard !picked.isEmpty else { return .pendingAndFailed }
         if picked.allSatisfy({ $0.status == "failed" }) { return .retryFailedOnly }
         if picked.allSatisfy({ $0.status == "skipped" }) { return .retrySkippedOnly }
@@ -770,42 +764,40 @@ struct XSourceView: View {
         }
     }
 
-    private func loadPosts(for request: PostQuery, offset: Int) async {
-        guard let id = request.sourceID else { return }
-        if offset == 0 {
-            posts.removeAll()
+    private func loadPosts(for request: PostQuery, page: Int) async {
+        guard let id = request.sourceID, postQuery == request else { return }
+        let token = UUID()
+        postRequest = token
+        requestedPage = page
+        if loadedPostQuery?.sourceID != request.sourceID || loadedPostQuery?.status != request.status {
+            posts = []
+            currentPage = 1
             totalPostsCount = nil
             hasMore = false
-        } else if loadingPosts {
-            return
         }
         loadingPosts = true
         postsProblem = nil
-        defer { if postQuery == request { loadingPosts = false } }
+        defer { if postRequest == token { loadingPosts = false } }
 
         do {
             let result = try await shelf.api.xPosts(
-                id,
-                status: request.status.queryValue,
-                offset: offset,
-                limit: 50
+                id, status: request.status.queryValue, offset: (page - 1) * Self.postsPageSize, limit: Self.postsPageSize
             )
-            try Task.checkCancellation()
-            guard postQuery == request else { return }
-            if offset == 0 {
-                posts = result.items
-            } else {
-                var seen = Set(posts.map(\.id))
-                posts += result.items.filter { seen.insert($0.id).inserted }
+            guard postRequest == token, postQuery == request, !Task.isCancelled else { return }
+            if let total = result.total, page > PaginationBar.pageCount(for: total, pageSize: Self.postsPageSize) {
+                await loadPosts(for: request, page: PaginationBar.pageCount(for: total, pageSize: Self.postsPageSize))
+                return
             }
-            for item in result.items where !item.canSelectForImport {
-                selectedPostIDs.remove(item.id)
+            posts = result.items
+            for item in result.items where postSelection[item.id] != nil {
+                postSelection[item.id] = item.canSelectForImport ? item : nil
             }
             totalPostsCount = result.total
-            nextOffset = offset + result.items.count
+            currentPage = page
             hasMore = result.hasMore
+            loadedPostQuery = request
         } catch {
-            guard !Task.isCancelled, postQuery == request else { return }
+            guard postRequest == token, !Task.isCancelled, postQuery == request else { return }
             postsProblem = error.localizedDescription
         }
     }

@@ -635,7 +635,7 @@ final class LibraryJourneyTests: XCTestCase {
     }
 
     @MainActor func testNativePawchiveJourney() async throws {
-        let app = try await startFixture()
+        let app = try await startFixture(readyMediaID: nil)
 
         switchTab("发现", in: app)
         let pawCatalog = element("external-catalog-Pawchive", in: app)
@@ -657,16 +657,38 @@ final class LibraryJourneyTests: XCTestCase {
         XCTAssertTrue(post101.waitForExistence(timeout: 12))
         keepScreenshot(app, name: "Pawchive 作者与作品")
 
-        let loadMore = element("pawchive-load-more-posts", in: app)
-        XCTAssertTrue(scrollDownTo(loadMore, in: app, maxSwipes: 30), "应能滚动到 Pawchive 游标分页的载入更多按钮")
-        loadMore.tap()
+        let pagePicker = element("pagination-jump", in: app)
+        XCTAssertTrue(pagePicker.waitForExistence(timeout: 8))
+        pagePicker.tap()
+        let secondPage = app.buttons["pagination-page-2"]
+        XCTAssertTrue(secondPage.waitForExistence(timeout: 8))
+        secondPage.tap()
         let post152 = element("pawchive-post-pawchive:fanbox:fixture-artist:post-152", in: app)
-        XCTAssertTrue(waitAndScrollDownTo(post152, in: app, timeout: 12, maxSwipes: 6), "点击载入更多后应加载第二页帖子 post-152")
+        XCTAssertTrue(waitAndScrollDownTo(post152, in: app, timeout: 12, maxSwipes: 6))
+        XCTAssertFalse(post101.isHittable)
+        post152.tap()
 
-        // Re-enter creator detail to jump cleanly back to post-101 at the top.
+        let attachmentLayout = app.buttons["pawchive-attachments-display-mode"]
+        XCTAssertTrue(attachmentLayout.waitForExistence(timeout: 8))
+        attachmentLayout.tap()
+        app.buttons["4 列网格"].tap()
+        XCTAssertTrue(scrollDownTo(pagePicker, in: app, maxSwipes: 12, requireHittable: true))
+        pagePicker.tap()
+        let pageInput = app.textFields["pagination-input"]
+        XCTAssertTrue(pageInput.waitForExistence(timeout: 8))
+        pageInput.tap()
+        pageInput.typeText("2")
+        app.buttons["pagination-go"].tap()
+        XCTAssertTrue(app.staticTexts["gallery-36.jpg"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.staticTexts["art-152.jpg"].isHittable)
+        attachmentLayout.tap()
+        app.buttons["详细列表"].tap()
         back(app)
-        XCTAssertTrue(creatorRow.waitForExistence(timeout: 8))
-        creatorRow.tap()
+
+        XCTAssertTrue(post152.waitForExistence(timeout: 8), "从详情返回时保留当前帖子页")
+        let previousPage = app.buttons["pagination-prev"]
+        XCTAssertTrue(previousPage.waitForExistence(timeout: 8))
+        previousPage.tap()
         XCTAssertTrue(post101.waitForExistence(timeout: 10))
         post101.tap()
 
@@ -704,7 +726,7 @@ final class LibraryJourneyTests: XCTestCase {
     }
 
     @MainActor func testDiscoverViewModesAndPawchiveReader() async throws {
-        let app = try await startFixture()
+        let app = try await startFixture(readyMediaID: nil)
 
         switchTab("发现", in: app)
         let discoverDisplay = element("discover-synced-display-mode", in: app)
@@ -841,9 +863,20 @@ final class LibraryJourneyTests: XCTestCase {
         XCTAssertGreaterThan(afterTotal, beforeTotal, "卷轴模式触底上拉后总图片数应增加（\(countBeforeLabel) -> \(countAfterLabel)）")
         XCTAssertTrue(element("strip-bottom-footer", in: app).exists)
 
-        // Restore single-page mode default before closing
+        if app.buttons["closeViewer"].exists { center.tap() }
+        let edgeStart = app.coordinate(withNormalizedOffset: CGVector(dx: 0.005, dy: 0.5))
+        let edgeEnd = app.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.5))
+        edgeStart.press(forDuration: 0.05, thenDragTo: edgeEnd)
+        XCTAssertTrue(openReader.waitForExistence(timeout: 8), "卷轴模式从屏幕左缘右滑应返回帖子详情")
+
+        openReader.tap()
+        XCTAssertTrue(strip.waitForExistence(timeout: 8))
+        center.tap()
         app.buttons["阅读方式"].tap()
         app.buttons["单页翻阅"].tap()
+        XCTAssertTrue(readerImage.waitForExistence(timeout: 8))
+        edgeStart.press(forDuration: 0.05, thenDragTo: edgeEnd)
+        XCTAssertTrue(readerImage.exists, "单页翻阅中的右滑仍在阅读器内")
         if !app.buttons["closeViewer"].exists { center.tap() }
         app.buttons["closeViewer"].tap()
         back(app)

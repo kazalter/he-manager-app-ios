@@ -190,12 +190,12 @@ struct DedupView: View {
     @State private var filters = DedupFilters()
     @State private var loadedFilters: DedupFilters?
     @State private var pairs: [DedupPair] = []
-    @State private var nextOffset = 0
+    @State private var currentPage = 1
     @State private var total = 0
     @State private var loadingPairs = true
     @State private var pairRequest = UUID()
     @State private var pairError: String?
-    @State private var retryFromStart = true
+    @State private var requestedPage = 1
 
     @State private var batchMode = false
     @State private var selected: Set<Int> = []
@@ -205,20 +205,25 @@ struct DedupView: View {
 
     private var scanActive: Bool { awaitingScanSummary || summary?.isScanning == true }
     private var shouldPoll: Bool { scenePhase == .active && scanActive }
+    private var pageSize: Int { filters.status == .resolved ? 100 : 20 }
+    private var pageCount: Int { PaginationBar.pageCount(for: total, pageSize: pageSize) }
     private var visiblePairs: [DedupPair] { loadedFilters == filters ? pairs : [] }
 
     var body: some View {
-        List {
-            scanSection
-            filterSection
-            pairSection
+        ScrollViewReader { proxy in
+            List {
+                scanSection
+                filterSection
+                pairSection
+            }
+            .onChange(of: currentPage) { _, _ in proxy.scrollTo("dedup-results", anchor: .top) }
         }
         .navigationTitle("重复媒体管理")
         .navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("dedup-view")
         .task { await loadSummary() }
         .task(id: filters) {
-            if loadedFilters != filters { await loadPairs(reset: true) }
+            if loadedFilters != filters { await loadPairs(page: 1) }
         }
         .task(id: shouldPoll) {
             while shouldPoll && !Task.isCancelled {
@@ -229,7 +234,7 @@ struct DedupView: View {
         }
         .onChange(of: scanActive) { wasActive, isActive in
             if wasActive && !isActive && !mutating {
-                Task { await loadPairs(reset: true) }
+                Task { await loadPairs(page: 1) }
             }
         }
         .onChange(of: filters) {
@@ -315,7 +320,7 @@ struct DedupView: View {
     }
 
     private var pairSection: some View {
-        Section("重复候选") {
+        Section {
             if filters.status.allowsBatch && (batchMode || visiblePairs.contains(where: \.isPending)) {
                 Button(batchMode ? "结束批量选择" : "批量选择") {
                     batchMode.toggle()
@@ -361,16 +366,20 @@ struct DedupView: View {
                 }
             }
             if let pairError {
-                RetryView(message: pairError) { Task { await loadPairs(reset: retryFromStart) } }
+                RetryView(message: pairError) { Task { await loadPairs(page: requestedPage) } }
             } else if loadingPairs || loadedFilters != filters {
                 ProgressView("读取重复候选")
-            } else if nextOffset < total {
-                Button("载入更多") { Task { await loadPairs(reset: false) } }
-                    .disabled(mutating)
             } else if visiblePairs.isEmpty {
                 ContentUnavailableView("没有匹配的重复候选", systemImage: "square.on.square")
                     .listRowBackground(Color.clear)
             }
+            if loadedFilters == filters, pageCount > 1 {
+                PaginationBar(currentPage: currentPage, totalPages: pageCount, busy: loadingPairs || mutating) { page in
+                    Task { await loadPairs(page: page) }
+                }
+            }
+        } header: {
+            Text("重复候选").id("dedup-results")
         }
     }
 
@@ -406,52 +415,46 @@ struct DedupView: View {
         }
     }
 
-    private func loadPairs(reset: Bool) async {
-        let current = filters
+    private func loadPairs(page target: Int) async {
         guard !Task.isCancelled else { return }
-        guard reset || (!loadingPairs && loadedFilters == current && nextOffset < total) else { return }
+        let current = filters
         let request = UUID()
         pairRequest = request
+        requestedPage = target
         if loadedFilters != current {
             loadedFilters = nil
             pairs = []
-            nextOffset = 0
+            currentPage = 1
             total = 0
         }
         loadingPairs = true
         pairError = nil
         defer { if pairRequest == request { loadingPairs = false } }
 
-        var offset = reset ? 0 : nextOffset
-        let limit = current.status == .resolved ? 100 : 20
+        let limit = pageSize
         do {
-            var matches: [DedupPair] = []
-            var page: DedupPage
-            repeat {
-                page = try await shelf.api.get(DedupPage.self, "dedup/candidates-page",
-                                               query: current.query(offset: offset, limit: limit))
-                guard pairRequest == request, current == filters, !Task.isCancelled else { return }
-                matches = current.status == .resolved ? page.items.filter(\.isResolved) : page.items
-                offset = page.offset + page.limit
-            } while current.status == .resolved && matches.isEmpty && offset < page.total
-
-            var ids = Set(reset ? [] : pairs.map(\.id))
-            let unique = matches.filter { ids.insert($0.id).inserted }
-            pairs = reset ? unique : pairs + unique
+            let page = try await shelf.api.get(DedupPage.self, "dedup/candidates-page",
+                                               query: current.query(offset: (target - 1) * limit, limit: limit))
+            guard pairRequest == request, current == filters, !Task.isCancelled else { return }
+            let lastPage = PaginationBar.pageCount(for: page.total, pageSize: limit)
+            if target > lastPage {
+                await loadPairs(page: lastPage)
+                return
+            }
+            pairs = current.status == .resolved ? page.items.filter(\.isResolved) : page.items
             total = page.total
-            nextOffset = offset
+            currentPage = target
             loadedFilters = current
-            selected.formIntersection(pairs.lazy.filter(\.isPending).map(\.id))
+            selected.subtract(page.items.lazy.filter { !$0.isPending }.map(\.id))
         } catch {
             guard pairRequest == request, current == filters, !Task.isCancelled else { return }
-            retryFromStart = reset
             pairError = error.localizedDescription
         }
     }
 
     private func refresh() async {
         async let summaryRead: Void = loadSummary()
-        await loadPairs(reset: true)
+        await loadPairs(page: currentPage)
         await summaryRead
     }
 

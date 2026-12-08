@@ -26,39 +26,10 @@ struct DiscoverView: View {
     @State private var opened: ExternalWork?
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: HETheme.Space.section) {
-                    if shelf.api.identity?.account.isAdmin == true {
-                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: HETheme.Space.row) {
-                            ForEach(Catalog.allCases, id: \.self) { source in
-                                NavigationLink {
-                                    source.destination
-                                } label: {
-                                    catalogCard(source)
-                                }
-                                .buttonStyle(HETactileButtonStyle(scale: 0.96))
-                                .accessibilityLabel(source.rawValue + "，" + source.subtitle)
-                                .accessibilityIdentifier("external-catalog-" + source.rawValue)
-                            }
-                        }
-                        VStack(alignment: .leading, spacing: 10) {
-                            HESectionHeader(title: "已同步收藏") {
-                                DisplayModeMenu(mode: $syncedDisplayMode, accessibilityID: "discover-synced-display-mode")
-                                Picker("收藏来源", selection: $selected) {
-                                    Text("漫画").tag(FavoriteProvider.wnacg)
-                                    Text("音频").tag(FavoriteProvider.asmr)
-                                }.pickerStyle(.segmented).frame(maxWidth: 132)
-                            }
-                            SyncedFavorites(
-                                provider: selected,
-                                revision: downloads.libraryRevision,
-                                displayMode: syncedDisplayMode
-                            ) { opened = $0 }.id(selected)
-                        }
-                    }
-                    RandomShelf()
-                }.padding()
-            }.background(HETheme.page).heMiniAudioInset().navigationTitle("发现")
+            ScrollViewReader { proxy in
+                discoverScrollView(proxy)
+            }
+            .background(HETheme.page).heMiniAudioInset().navigationTitle("发现")
             .navigationDestination(item: $opened) { ExternalWorkDestination(provider: selected, work: $0) }
             .toolbar {
                 if shelf.api.identity?.account.isAdmin == true {
@@ -67,6 +38,43 @@ struct DiscoverView: View {
                     }
                 }
             }
+        }
+    }
+
+    private func discoverScrollView(_ proxy: ScrollViewProxy) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: HETheme.Space.section) {
+                if shelf.api.identity?.account.isAdmin == true {
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: HETheme.Space.row) {
+                        ForEach(Catalog.allCases, id: \.self) { source in
+                            NavigationLink {
+                                source.destination
+                            } label: {
+                                catalogCard(source)
+                            }
+                            .buttonStyle(HETactileButtonStyle(scale: 0.96))
+                            .accessibilityLabel(source.rawValue + "，" + source.subtitle)
+                            .accessibilityIdentifier("external-catalog-" + source.rawValue)
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: 10) {
+                        HESectionHeader(title: "已同步收藏") {
+                            DisplayModeMenu(mode: $syncedDisplayMode, accessibilityID: "discover-synced-display-mode")
+                            Picker("收藏来源", selection: $selected) {
+                                Text("漫画").tag(FavoriteProvider.wnacg)
+                                Text("音频").tag(FavoriteProvider.asmr)
+                            }.pickerStyle(.segmented).frame(maxWidth: 132)
+                        }
+                        SyncedFavorites(
+                            provider: selected,
+                            revision: downloads.libraryRevision,
+                            displayMode: syncedDisplayMode,
+                            onPageChanged: { proxy.scrollTo("synced-favorites-top", anchor: .top) }
+                        ) { opened = $0 }.id(selected)
+                    }
+                }
+                RandomShelf()
+            }.padding()
         }
     }
 
@@ -116,6 +124,7 @@ private struct SyncedFavorites: View {
     let provider: FavoriteProvider
     let revision: Int
     let displayMode: CollectionDisplayMode
+    let onPageChanged: () -> Void
     let open: (ExternalWork) -> Void
     @EnvironmentObject private var shelf: Shelf
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -123,10 +132,19 @@ private struct SyncedFavorites: View {
     @State private var more = false
     @State private var busy = true
     @State private var problem: String?
-    @State private var offset = 0
+    @State private var currentPage = 1
+    @State private var requestedPage = 1
+    @State private var total: Int?
     @State private var lastRevision: Int?
+    @State private var pageRequest = UUID()
+    private static let pageSize = 30
+    private var pageCount: Int {
+        total.map { PaginationBar.pageCount(for: $0, pageSize: Self.pageSize) } ?? (currentPage + (more ? 1 : 0))
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            Color.clear.frame(height: 0).id("synced-favorites-top")
             if displayMode.isList {
                 LazyVStack(spacing: 10) {
                     ForEach(works) { work in
@@ -153,31 +171,47 @@ private struct SyncedFavorites: View {
                     }
                 }
             }
-            if let problem { RetryView(message: problem) { Task { await load() } } }
+            if let problem { RetryView(message: problem) { Task { await load(page: requestedPage) } } }
             else if busy { ProgressView().frame(maxWidth: .infinity).padding() }
             else if works.isEmpty {
                 ContentUnavailableView("暂无同步的收藏", systemImage: "tray", description: Text("打开 \(provider.title) 可以配置来源和同步收藏。"))
-            } else if more { Button("载入更多") { Task { await load() } }.frame(maxWidth: .infinity) }
-        }.task(id: revision) {
+            }
+            if pageCount > 1 {
+                PaginationBar(currentPage: currentPage, totalPages: pageCount,
+                              totalIsKnown: total != nil || !more, busy: busy) { page in
+                    Task { await load(page: page) }
+                }
+            }
+        }
+        .task(id: revision) {
             guard lastRevision != revision else { return }
-            works.removeAll()
-            offset = 0
-            more = false
-            await load()
+            await load(page: currentPage)
             if !Task.isCancelled, problem == nil { lastRevision = revision }
         }
+        .onChange(of: currentPage) { _, _ in onPageChanged() }
     }
-    private func load() async {
-        busy = true; problem = nil
-        defer { busy = false }
+
+    private func load(page: Int) async {
+        let token = UUID()
+        pageRequest = token
+        requestedPage = page
+        busy = true
+        problem = nil
+        defer { if pageRequest == token { busy = false } }
         do {
-            let result = try await shelf.api.externalFavorites(provider, offset: offset, limit: 30)
-            try Task.checkCancellation()
-            var ids = Set(works.map(\.id))
-            works += result.items.filter { ids.insert($0.id).inserted }
-            offset += result.items.count
+            let result = try await shelf.api.externalFavorites(provider, offset: (page - 1) * Self.pageSize, limit: Self.pageSize)
+            guard pageRequest == token, !Task.isCancelled else { return }
+            if let count = result.total, page > PaginationBar.pageCount(for: count, pageSize: Self.pageSize) {
+                await load(page: PaginationBar.pageCount(for: count, pageSize: Self.pageSize))
+                return
+            }
+            works = result.items
+            total = result.total
+            currentPage = page
             more = result.hasMore
-        } catch { if !Task.isCancelled { problem = error.localizedDescription } }
+        } catch {
+            if pageRequest == token, !Task.isCancelled { problem = error.localizedDescription }
+        }
     }
 }
 

@@ -25,6 +25,7 @@ struct ComicStrip: UIViewRepresentable {
     var onTapChrome: (() -> Void)? = nil
     var onNearEnd: (() -> Void)? = nil
     var onPullBottomTrigger: (() -> Void)? = nil
+    var onSwipeBack: (() -> Void)? = nil
 
     func makeUIView(context: Context) -> StripScroll {
         let view = StripScroll()
@@ -33,6 +34,7 @@ struct ComicStrip: UIViewRepresentable {
         view.onTapChrome = onTapChrome
         view.onNearEnd = onNearEnd
         view.onPullBottomTrigger = onPullBottomTrigger
+        view.onSwipeBack = onSwipeBack
         view.updateBottomPull(
             hasMore: hasMoreBottom,
             isLoading: isLoadingBottom,
@@ -50,6 +52,7 @@ struct ComicStrip: UIViewRepresentable {
         view.onTapChrome = onTapChrome
         view.onNearEnd = onNearEnd
         view.onPullBottomTrigger = onPullBottomTrigger
+        view.onSwipeBack = onSwipeBack
         view.updateBottomPull(
             hasMore: hasMoreBottom,
             isLoading: isLoadingBottom,
@@ -113,6 +116,12 @@ final class StripScroll: UIScrollView, UIScrollViewDelegate, UIGestureRecognizer
     private var reported = -1
     private var reportedNearEndCount = -1
     private var singleTapGesture: UITapGestureRecognizer?
+    private lazy var backGesture: UIScreenEdgePanGestureRecognizer = {
+        let gesture = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(handleSwipeBack(_:)))
+        gesture.edges = .left
+        gesture.delegate = self
+        return gesture
+    }()
 
     private var hasMoreBottom = false
     private var isLoadingBottom = false
@@ -128,6 +137,16 @@ final class StripScroll: UIScrollView, UIScrollViewDelegate, UIGestureRecognizer
     var onTapChrome: (() -> Void)?
     var onNearEnd: (() -> Void)?
     var onPullBottomTrigger: (() -> Void)?
+    var onSwipeBack: (() -> Void)? {
+        didSet {
+            if onSwipeBack != nil, backGesture.view == nil {
+                addGestureRecognizer(backGesture)
+                panGestureRecognizer.require(toFail: backGesture)
+            } else if oldValue != nil, onSwipeBack == nil {
+                removeGestureRecognizer(backGesture)
+            }
+        }
+    }
 
     private var isImageStrip: Bool {
         switch currentSource {
@@ -698,6 +717,24 @@ final class StripScroll: UIScrollView, UIScrollViewDelegate, UIGestureRecognizer
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldRequireFailureOf otherGestureRecognizer: UIGestureRecognizer) -> Bool {
         gestureRecognizer === singleTapGesture && otherGestureRecognizer is UIScreenEdgePanGestureRecognizer
+    }
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard let edgePan = gestureRecognizer as? UIScreenEdgePanGestureRecognizer else {
+            return super.gestureRecognizerShouldBegin(gestureRecognizer)
+        }
+        let velocity = edgePan.velocity(in: self)
+        let movement = velocity == .zero ? edgePan.translation(in: self) : velocity
+        return movement.x > abs(movement.y) * 1.2
+    }
+
+    @objc private func handleSwipeBack(_ gesture: UIScreenEdgePanGestureRecognizer) {
+        guard gesture.state == .ended else { return }
+        let distance = gesture.translation(in: self).x
+        let velocity = gesture.velocity(in: self).x
+        if distance >= min(100, bounds.width * 0.25) || (distance > 24 && velocity > 500) {
+            onSwipeBack?()
+        }
     }
 
     @objc private func handleSingleTap(_ gesture: UITapGestureRecognizer) {

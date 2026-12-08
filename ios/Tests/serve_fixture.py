@@ -392,7 +392,12 @@ def install_pawchive_upstreams(book, movie):
             "published": (base_time - timedelta(hours=index - 100)).isoformat(),
             "tags": ["gallery"],
             "file": {"name": f"art-{index}.jpg", "path": art_path},
-            "attachments": [],
+            "attachments": [
+                {"name": f"gallery-{number:02}.jpg", "path": register_blob(
+                    f"fanbox-{index}-gallery-{number}", "jpg", pages[number % len(pages)], "image/jpeg"
+                )}
+                for number in range(1, 38)
+            ] if index == 152 else [],
         })
 
     patreon_posts = [

@@ -548,10 +548,11 @@ enum CollectionDisplayMode: String, CaseIterable, Identifiable {
 struct DisplayModeMenu: View {
     @Binding var mode: CollectionDisplayMode
     var accessibilityID: String = "display-mode-menu"
+    var options = CollectionDisplayMode.allCases
 
     var body: some View {
         Menu {
-            ForEach(CollectionDisplayMode.allCases) { option in
+            ForEach(options) { option in
                 Button {
                     HEHaptics.selection()
                     withAnimation(HETheme.Motion.smooth) { mode = option }
@@ -578,100 +579,172 @@ struct DisplayModeMenu: View {
 }
 
 struct PaginationBar: View {
+    static func pageCount(for total: Int, pageSize: Int) -> Int {
+        total > 0 ? (total - 1) / pageSize + 1 : 1
+    }
+
     let currentPage: Int
     let totalPages: Int
-    let hasMore: Bool
+    var totalIsKnown = true
+    var allowsUnlistedPages = false
     let busy: Bool
     let onSelectPage: (Int) -> Void
 
-    @State private var showingPageInput = false
-    @State private var pageInput = ""
-
-    private var canGoPrev: Bool { currentPage > 1 && !busy }
-    private var canGoNext: Bool { (hasMore || currentPage < totalPages) && !busy }
+    @State private var showingPages = false
 
     var body: some View {
-        HStack(spacing: 10) {
-            Button {
-                HEHaptics.light()
-                onSelectPage(max(1, currentPage - 1))
-            } label: {
-                Label("上一页", systemImage: "chevron.left")
-                    .font(.subheadline.weight(.medium))
-                    .padding(.horizontal, 13)
-                    .padding(.vertical, 9)
-                    .background(HETheme.card, in: Capsule())
-                    .overlay(Capsule().strokeBorder(HETheme.border, lineWidth: 0.5))
-            }
-            .buttonStyle(HETactileButtonStyle(scale: 0.95))
-            .disabled(!canGoPrev)
-            .opacity(canGoPrev ? 1 : 0.42)
-            .accessibilityIdentifier("pagination-prev")
-
-            Spacer(minLength: 4)
+        HStack(spacing: 12) {
+            arrow("chevron.left", label: "上一页", id: "pagination-prev", target: currentPage - 1)
 
             Button {
                 HEHaptics.light()
-                pageInput = "\(currentPage)"
-                showingPageInput = true
+                showingPages = true
             } label: {
-                HStack(spacing: 5) {
-                    Text("第 \(currentPage) / \(max(1, totalPages)) 页")
+                HStack(spacing: 8) {
+                    Text(totalIsKnown ? "第 \(currentPage) / \(totalPages) 页" : "第 \(currentPage) 页")
                         .font(.subheadline.weight(.semibold))
                         .monospacedDigit()
                         .contentTransition(.numericText())
-                    if totalPages > 1 {
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
+                    Image(systemName: "chevron.down")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
                 }
-                .padding(.horizontal, 15)
-                .padding(.vertical, 9)
+                .frame(minHeight: 44)
+                .padding(.horizontal, 16)
                 .background(HETheme.card, in: Capsule())
                 .overlay(Capsule().strokeBorder(HETheme.border, lineWidth: 0.5))
             }
             .buttonStyle(HETactileButtonStyle(scale: 0.96))
             .disabled(busy || totalPages <= 1)
+            .accessibilityHint("展开页码选择和输入")
             .accessibilityIdentifier("pagination-jump")
 
-            Spacer(minLength: 4)
-
-            Button {
-                HEHaptics.light()
-                onSelectPage(currentPage + 1)
-            } label: {
-                HStack(spacing: 4) {
-                    Text("下一页")
-                    Image(systemName: "chevron.right")
-                }
-                .font(.subheadline.weight(.medium))
-                .padding(.horizontal, 13)
-                .padding(.vertical, 9)
-                .background(HETheme.card, in: Capsule())
-                .overlay(Capsule().strokeBorder(HETheme.border, lineWidth: 0.5))
-            }
-            .buttonStyle(HETactileButtonStyle(scale: 0.95))
-            .disabled(!canGoNext)
-            .opacity(canGoNext ? 1 : 0.42)
-            .accessibilityIdentifier("pagination-next")
+            arrow("chevron.right", label: "下一页", id: "pagination-next", target: currentPage + 1)
         }
-        .padding(.horizontal)
+        .frame(maxWidth: .infinity)
         .padding(.top, 6)
-        .alert("跳转到指定页", isPresented: $showingPageInput) {
-            TextField("1–\(max(1, totalPages))", text: $pageInput)
-                .keyboardType(.numberPad)
-            Button("取消", role: .cancel) {}
-            Button("跳转") {
-                if let typed = Int(pageInput.trimmingCharacters(in: .whitespacesAndNewlines)) {
-                    let clamped = min(max(1, typed), max(1, totalPages))
-                    if clamped != currentPage {
-                        onSelectPage(clamped)
+        .sheet(isPresented: $showingPages) {
+            PagePickerSheet(
+                currentPage: currentPage,
+                totalPages: totalPages,
+                totalIsKnown: totalIsKnown,
+                allowsUnlistedPages: allowsUnlistedPages
+            ) { page in
+                showingPages = false
+                select(page)
+            }
+        }
+    }
+
+    private func arrow(_ icon: String, label: String, id: String, target: Int) -> some View {
+        let enabled = !busy && (1...max(1, totalPages)).contains(target)
+        return Button { select(target) } label: {
+            Image(systemName: icon)
+                .font(.subheadline.weight(.semibold))
+                .frame(width: 44, height: 44)
+                .background(HETheme.card, in: Circle())
+                .overlay(Circle().strokeBorder(HETheme.border, lineWidth: 0.5))
+        }
+        .buttonStyle(HETactileButtonStyle(scale: 0.95))
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.42)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier(id)
+    }
+
+    private func select(_ page: Int) {
+        guard !busy, page != currentPage else { return }
+        HEHaptics.selection()
+        onSelectPage(page)
+    }
+}
+
+private struct PagePickerSheet: View {
+    let currentPage: Int
+    let totalPages: Int
+    let totalIsKnown: Bool
+    let allowsUnlistedPages: Bool
+    let onSelect: (Int) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @FocusState private var inputFocused: Bool
+    @State private var input = ""
+    @State private var detent: PresentationDetent = .medium
+
+    private var inputPage: Int? {
+        guard let page = Int(input.trimmingCharacters(in: .whitespacesAndNewlines)), page > 0,
+              (allowsUnlistedPages && !totalIsKnown) || page <= totalPages else { return nil }
+        return page
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("选择页码").font(.headline).accessibilityAddTraits(.isHeader)
+                    Text(totalIsKnown ? "共 \(totalPages) 页" : "已知 \(totalPages) 页")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("完成") { dismiss() }
+                    .frame(minWidth: 44, minHeight: 44)
+            }
+
+            HStack(spacing: 10) {
+                TextField(allowsUnlistedPages && !totalIsKnown ? "输入页码" : "1–\(totalPages)", text: $input)
+                    .keyboardType(.numberPad)
+                    .focused($inputFocused)
+                    .monospacedDigit()
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 44)
+                    .background(HETheme.card, in: RoundedRectangle(cornerRadius: HETheme.Radius.field))
+                    .accessibilityLabel("输入页码")
+                    .accessibilityIdentifier("pagination-input")
+                    .onSubmit(submit)
+                Button("前往", action: submit)
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .disabled(inputPage == nil)
+                    .accessibilityIdentifier("pagination-go")
+            }
+
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 52), spacing: 8)], spacing: 8) {
+                        ForEach(1...max(1, totalPages), id: \.self) { page in
+                            Button { onSelect(page) } label: {
+                                Text(page.formatted(.number.grouping(.never)))
+                                    .font(.subheadline.weight(page == currentPage ? .bold : .medium))
+                                    .monospacedDigit()
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                                    .foregroundStyle(page == currentPage ? Color.heAccent : Color.primary)
+                                    .background(page == currentPage ? Color.heAccent.opacity(0.16) : HETheme.card,
+                                                in: RoundedRectangle(cornerRadius: HETheme.Radius.field))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("第 \(page) 页")
+                            .accessibilityAddTraits(page == currentPage ? .isSelected : [])
+                            .accessibilityIdentifier("pagination-page-\(page)")
+                        }
                     }
                 }
+                .scrollDismissesKeyboard(.interactively)
+                .onAppear { proxy.scrollTo(currentPage, anchor: .center) }
             }
-        } message: {
-            Text("请输入 1 到 \(max(1, totalPages)) 之间的页码。")
         }
+        .padding(.horizontal, 20)
+        .padding(.top, 18)
+        .padding(.bottom, 12)
+        .background(HETheme.page)
+        .presentationDetents([.medium, .large], selection: $detent)
+        .presentationDragIndicator(.visible)
+        .onChange(of: inputFocused) { _, focused in
+            if focused { detent = .large }
+        }
+    }
+
+    private func submit() {
+        if let inputPage { onSelect(inputPage) }
     }
 }

@@ -66,11 +66,11 @@ struct DiscardedView: View {
     @State private var loadedSearch: String?
     @State private var records: [DiscardedRecord] = []
     @State private var total = 0
-    @State private var nextOffset = 0
+    @State private var currentPage = 1
     @State private var loading = true
     @State private var requestID = UUID()
     @State private var loadError: String?
-    @State private var retryFromStart = true
+    @State private var requestedPage = 1
     @State private var forbidden = false
 
     @State private var pendingAllow: DiscardedRecord?
@@ -81,17 +81,21 @@ struct DiscardedView: View {
 
     private static let pageSize = 30
     private static let permissionMessage = "需要管理员权限才能查看或管理丢弃记录。"
+    private var pageCount: Int { PaginationBar.pageCount(for: total, pageSize: Self.pageSize) }
     private var visibleRecords: [DiscardedRecord] { loadedSearch == search ? records : [] }
 
     var body: some View {
-        List {
-            Section {
-                HESearchField(prompt: "搜索丢弃记录", text: $search, identifier: "discarded-search")
-                    .disabled(forbidden)
-            } footer: {
-                Text("后续扫描、同步和下载会跳过这些内容。")
+        ScrollViewReader { proxy in
+            List {
+                Section {
+                    HESearchField(prompt: "搜索丢弃记录", text: $search, identifier: "discarded-search")
+                        .disabled(forbidden)
+                } footer: {
+                    Text("后续扫描、同步和下载会跳过这些内容。")
+                }
+                recordSection
             }
-            recordSection
+            .onChange(of: currentPage) { _, _ in proxy.scrollTo("discarded-results", anchor: .top) }
         }
         .navigationTitle("丢弃记录")
         .navigationBarTitleDisplayMode(.inline)
@@ -103,10 +107,10 @@ struct DiscardedView: View {
                 do { try await Task.sleep(for: .milliseconds(300)) }
                 catch { return }
             }
-            await load(reset: true, query: query)
+            await load(page: 1, query: query)
         }
         .onChange(of: search) { loadError = nil }
-        .refreshable { await load(reset: true, query: search) }
+        .refreshable { await load(page: currentPage, query: search) }
         .alert("恢复下载资格？", isPresented: $confirmAllow, presenting: pendingAllow) { record in
             Button("取消", role: .cancel) { pendingAllow = nil }
             Button("恢复下载资格") { Task { await allowDownload(record) } }
@@ -119,21 +123,25 @@ struct DiscardedView: View {
         Section {
             if let actionError { Text(actionError).font(.callout).foregroundStyle(.red) }
             if let notice { Text(notice).font(.callout).foregroundStyle(.secondary) }
-            ForEach(visibleRecords) { record in row(record) }
+            ForEach(Array(visibleRecords.enumerated()), id: \.element.id) { index, record in
+                row(record).id(index == 0 ? "discarded-results" : record.id)
+            }
             if forbidden {
                 ContentUnavailableView("需要管理员权限", systemImage: "lock", description: Text(Self.permissionMessage))
                     .listRowBackground(Color.clear)
             } else if let loadError {
-                RetryView(message: loadError) { Task { await load(reset: retryFromStart, query: search) } }
+                RetryView(message: loadError) { Task { await load(page: requestedPage, query: search) } }
             } else if loading || loadedSearch != search {
                 ProgressView("读取丢弃记录")
-            } else if nextOffset < total {
-                Button("载入更多") { Task { await load(reset: false, query: search) } }
-                    .disabled(busyID != nil)
             } else if visibleRecords.isEmpty {
                 ContentUnavailableView(search.isEmpty ? "没有丢弃记录" : "没有匹配的丢弃记录",
                                        systemImage: "archivebox")
                     .listRowBackground(Color.clear)
+            }
+            if !forbidden, loadedSearch == search, pageCount > 1 {
+                PaginationBar(currentPage: currentPage, totalPages: pageCount, busy: loading || busyID != nil) { page in
+                    Task { await load(page: page, query: search) }
+                }
             }
         }
     }
@@ -177,11 +185,10 @@ struct DiscardedView: View {
         .accessibilityIdentifier("discarded-row-\(record.id)")
     }
 
-    private func load(reset: Bool, query: String) async {
+    private func load(page target: Int, query: String) async {
         guard query == search, !Task.isCancelled else { return }
-        guard reset || (!loading && loadedSearch == query && nextOffset < total) else { return }
         let request = UUID()
-        let offset = reset ? 0 : nextOffset
+        requestedPage = target
         requestID = request
         loading = true
         loadError = nil
@@ -190,14 +197,17 @@ struct DiscardedView: View {
         do {
             let page = try await shelf.api.get(DiscardedPage.self, "discard", query: [
                 URLQueryItem(name: "search", value: query),
-                URLQueryItem(name: "offset", value: String(offset)),
+                URLQueryItem(name: "offset", value: String((target - 1) * Self.pageSize)),
                 URLQueryItem(name: "limit", value: String(Self.pageSize)),
             ])
             guard requestID == request, query == search, !Task.isCancelled else { return }
-            var ids = Set(reset ? [] : records.map(\.id))
-            let unique = page.items.filter { ids.insert($0.id).inserted }
-            records = reset ? unique : records + unique
-            nextOffset = offset + Self.pageSize
+            let lastPage = PaginationBar.pageCount(for: page.total, pageSize: Self.pageSize)
+            if target > lastPage {
+                await load(page: lastPage, query: query)
+                return
+            }
+            records = page.items
+            currentPage = target
             total = page.total
             loadedSearch = query
             forbidden = false
@@ -206,7 +216,6 @@ struct DiscardedView: View {
             if (error as? ServerError)?.status == 403 {
                 denyAccess()
             } else {
-                retryFromStart = reset
                 loadError = error.localizedDescription
             }
         }
@@ -230,7 +239,6 @@ struct DiscardedView: View {
             guard reply.allowed else { throw ServerError(reply.message) }
             if records.contains(where: { $0.id == record.id }) {
                 records.removeAll { $0.id == record.id }
-                nextOffset -= 1
                 total -= 1
             }
             return reply.message
@@ -252,7 +260,7 @@ struct DiscardedView: View {
             }
             actionError = error.localizedDescription
         }
-        await load(reset: true, query: search)
+        await load(page: currentPage, query: search)
     }
 
     private func denyAccess() {
@@ -260,7 +268,7 @@ struct DiscardedView: View {
         requestID = UUID()
         loading = false
         records = []
-        nextOffset = 0
+        currentPage = 1
         total = 0
         notice = nil
         actionError = nil

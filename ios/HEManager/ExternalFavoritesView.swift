@@ -41,7 +41,11 @@ struct ExternalFavoritesView: View {
     @State private var sourceProblem: String?
     @State private var works: [ExternalWork] = []
     @State private var search = ""
-    @State private var nextOffset = 0
+    @State private var currentPage = 1
+    @State private var requestedPage = 1
+    @State private var total: Int?
+    @State private var pageRequest = UUID()
+    @State private var loadedQuery: Query?
     @State private var reload = 0
     @State private var hasMore = false
     @State private var gettingPage = false
@@ -62,7 +66,12 @@ struct ExternalFavoritesView: View {
         works.filter { statusFilter.matches($0) }
     }
 
-    var body: some View {
+    private static let pageSize = 30
+    private var pageCount: Int {
+        total.map { PaginationBar.pageCount(for: $0, pageSize: Self.pageSize) } ?? (currentPage + (hasMore ? 1 : 0))
+    }
+
+    private func favoritesScrollView(_ proxy: ScrollViewProxy) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: HETheme.Space.stack) {
                 if let sourceProblem {
@@ -85,6 +94,7 @@ struct ExternalFavoritesView: View {
                     .heCard(padding: 14, radius: HETheme.Radius.field)
 
                     VStack(alignment: .leading, spacing: HETheme.Space.row) {
+                        Color.clear.frame(height: 0).id("external-favorites-top")
                         HESectionHeader(title: "收藏作品") {
                             DisplayModeMenu(mode: $displayMode, accessibilityID: "external-display-mode")
                         }
@@ -128,7 +138,7 @@ struct ExternalFavoritesView: View {
                     }
 
                     if let pageProblem {
-                        RetryView(message: pageProblem) { reload += 1 }
+                        RetryView(message: pageProblem) { Task { await loadPage(query, page: requestedPage) } }
                             .heCard()
                     } else if gettingPage {
                         HStack(spacing: 10) {
@@ -139,21 +149,18 @@ struct ExternalFavoritesView: View {
                         .padding()
                     } else if filteredWorks.isEmpty {
                         ContentUnavailableView(
-                            search.isEmpty && statusFilter == .all ? "暂无收藏" : "没有符合条件的收藏",
+                            search.isEmpty && statusFilter == .all ? "暂无收藏" : "本页没有符合条件的收藏",
                             systemImage: search.isEmpty && statusFilter == .all ? "tray" : "magnifyingglass"
                         )
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 20)
                     }
 
-                    if hasMore && !gettingPage && pageProblem == nil {
-                        Button("载入更多") {
-                            let request = query
-                            let offset = nextOffset
-                            Task { await loadPage(request, offset: offset) }
+                    if pageCount > 1 {
+                        PaginationBar(currentPage: currentPage, totalPages: pageCount,
+                                      totalIsKnown: total != nil || !hasMore, busy: gettingPage) { page in
+                            Task { await loadPage(query, page: page) }
                         }
-                        .buttonStyle(.bordered)
-                        .frame(maxWidth: .infinity)
                     }
                 } else if loaded, sourceProblem == nil {
                     ContentUnavailableView {
@@ -172,6 +179,11 @@ struct ExternalFavoritesView: View {
             }
             .padding()
         }
+        .onChange(of: currentPage) { _, _ in proxy.scrollTo("external-favorites-top", anchor: .top) }
+    }
+
+    var body: some View {
+        ScrollViewReader { proxy in favoritesScrollView(proxy) }
         .background(HETheme.page)
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle(provider.title)
@@ -199,16 +211,11 @@ struct ExternalFavoritesView: View {
             selecting = false
             selection.removeAll()
         }
-        .onChange(of: statusFilter) { _, newValue in
-            if newValue != .all && filteredWorks.isEmpty && hasMore && !gettingPage {
-                let request = query
-                let offset = nextOffset
-                Task { await loadPage(request, offset: offset) }
-            }
-        }
         .onChange(of: downloads.libraryRevision) { _, _ in reload += 1 }
         .task { await loadSources() }
-        .task(id: query) { await loadPage(query, offset: 0) }
+        .task(id: query) {
+            if loadedQuery != query { await loadPage(query, page: 1) }
+        }
         .refreshable {
             await loadSources()
             reload += 1
@@ -310,33 +317,37 @@ struct ExternalFavoritesView: View {
         }
     }
 
-    private func loadPage(_ request: Query, offset: Int) async {
-        guard let id = request.source else { return }
-        if offset == 0 {
-            works.removeAll()
+    private func loadPage(_ request: Query, page: Int) async {
+        guard let id = request.source, query == request else { return }
+        let token = UUID()
+        pageRequest = token
+        requestedPage = page
+        if loadedQuery?.source != request.source || loadedQuery?.search != request.search {
+            works = []
+            currentPage = 1
             hasMore = false
-        } else if gettingPage {
-            return
+            total = nil
         }
         gettingPage = true
         pageProblem = nil
-        defer { if query == request { gettingPage = false } }
+        defer { if pageRequest == token { gettingPage = false } }
         do {
-            if offset == 0, !request.search.isEmpty { try await Task.sleep(for: .milliseconds(250)) }
+            if page == 1, !request.search.isEmpty { try await Task.sleep(for: .milliseconds(250)) }
             let result = try await shelf.api.externalFavorites(provider, source: id, search: request.search,
-                                                              offset: offset, limit: 30)
-            try Task.checkCancellation()
-            guard query == request else { return }
-            if offset == 0 { works = result.items }
-            else {
-                var existing = Set(works.map(\.id))
-                works += result.items.filter { existing.insert($0.id).inserted }
+                                                              offset: (page - 1) * Self.pageSize, limit: Self.pageSize)
+            guard pageRequest == token, query == request, !Task.isCancelled else { return }
+            if let count = result.total, page > PaginationBar.pageCount(for: count, pageSize: Self.pageSize) {
+                await loadPage(request, page: PaginationBar.pageCount(for: count, pageSize: Self.pageSize))
+                return
             }
+            works = result.items
             for item in result.items where !item.canDownload { selection[item.id] = nil }
-            nextOffset = offset + result.items.count
+            currentPage = page
+            total = result.total
             hasMore = result.hasMore
+            loadedQuery = request
         } catch {
-            guard !Task.isCancelled, query == request else { return }
+            guard pageRequest == token, query == request, !Task.isCancelled else { return }
             pageProblem = error.localizedDescription
         }
     }

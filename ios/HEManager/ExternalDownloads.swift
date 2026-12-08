@@ -54,7 +54,7 @@ extension API {
     }
 
     func externalFavorites(_ provider: FavoriteProvider, source: Int? = nil, search: String = "",
-                           offset: Int, limit: Int) async throws -> (items: [ExternalWork], hasMore: Bool) {
+                           offset: Int, limit: Int) async throws -> (items: [ExternalWork], total: Int?, hasMore: Bool) {
         var query: [URLQueryItem] = [
             .init(name: "source_type", value: provider.rawValue),
             .init(name: "offset", value: String(offset)),
@@ -65,7 +65,7 @@ extension API {
         let (bytes, response) = try await data("external/favorites", query: query)
         let items = try decode([ExternalWork].self, bytes)
         let total = response.value(forHTTPHeaderField: "X-Total-Count").flatMap(Int.init)
-        return (items, !items.isEmpty && (total.map { offset + items.count < $0 } ?? (items.count == limit)))
+        return (items, total, !items.isEmpty && (total.map { offset + items.count < $0 } ?? (items.count == limit)))
     }
 }
 

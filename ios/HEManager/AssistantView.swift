@@ -217,32 +217,38 @@ private struct AssistantWorkspace: View {
     }
 
     private var approvals: some View {
-        List {
-            Picker("审批列表", selection: $state.approvalsTab) {
-                Text("待审批").tag(AssistantApprovalTab.pending)
-                Text("执行记录").tag(AssistantApprovalTab.history)
-            }
-            .pickerStyle(.segmented)
-            .listRowBackground(Color.clear)
+        ScrollViewReader { proxy in
+            List {
+                Picker("审批列表", selection: $state.approvalsTab) {
+                    Text("待审批").tag(AssistantApprovalTab.pending)
+                    Text("执行记录").tag(AssistantApprovalTab.history)
+                }
+                .pickerStyle(.segmented)
+                .listRowBackground(Color.clear)
+                .id("assistant-approvals-top")
 
-            if let problem = state.approvalsProblem {
-                RetryView(message: problem) { Task { await state.loadApprovals() } }
-            }
-            let items = state.approvals?.items ?? []
-            if items.isEmpty {
-                if state.approvalsLoading {
-                    ProgressView("正在读取审批")
-                } else if state.approvalsProblem == nil {
-                    ContentUnavailableView(state.approvalsTab == .pending ? "没有待审批操作" : "还没有执行记录",
-                                           systemImage: "checkmark.shield")
-                        .listRowBackground(Color.clear)
+                if let problem = state.approvalsProblem {
+                    RetryView(message: problem) { Task { await state.loadApprovals() } }
+                }
+                let items = state.approvals?.items ?? []
+                if items.isEmpty {
+                    if state.approvalsLoading {
+                        ProgressView("正在读取审批")
+                    } else if state.approvalsProblem == nil {
+                        ContentUnavailableView(state.approvalsTab == .pending ? "没有待审批操作" : "还没有执行记录",
+                                               systemImage: "checkmark.shield")
+                            .listRowBackground(Color.clear)
+                    }
+                }
+                ForEach(items) { item in proposalRow(item) }
+                if let approvals = state.approvals, approvals.pageCount(from: state.approvalPage) > 1 {
+                    PaginationBar(currentPage: state.approvalPage, totalPages: approvals.pageCount(from: state.approvalPage),
+                                  totalIsKnown: approvals.totalIsKnown, busy: state.approvalsLoading) { page in
+                        Task { await state.loadApprovals(page: page) }
+                    }
                 }
             }
-            ForEach(items) { item in proposalRow(item) }
-            if state.approvals?.hasMore == true {
-                Button("加载更多") { Task { await state.loadApprovals(append: true) } }
-                    .disabled(state.approvalsLoading)
-            }
+            .onChange(of: state.approvalPage) { _, _ in proxy.scrollTo("assistant-approvals-top", anchor: .top) }
         }
         .listStyle(.insetGrouped)
         .refreshable { await state.loadApprovals() }
@@ -291,7 +297,9 @@ private final class AssistantWorkspaceState: ObservableObject {
     @Published private(set) var disabled: String?
     @Published private(set) var startupProblem: String?
     @Published private(set) var sessions: [AssistantSession] = []
-    @Published private(set) var sessionsHaveMore = false
+    @Published private(set) var sessionPage = 1
+    @Published private(set) var sessionPageCount = 1
+    @Published private(set) var sessionTotalIsKnown = true
     @Published private(set) var selected: AssistantSession?
     @Published private(set) var sessionProblem: String?
     @Published private(set) var sessionBusy = false
@@ -310,12 +318,14 @@ private final class AssistantWorkspaceState: ObservableObject {
         didSet {
             guard oldValue != approvalsTab else { return }
             approvals = nil
+            approvalPage = 1
             approvalsProblem = nil
             approvalsLoading = false
             approvalsRead = nil
         }
     }
     @Published private(set) var approvals: AssistantPage<AssistantProposal>?
+    @Published private(set) var approvalPage = 1
     @Published private(set) var approvalsLoading = false
     @Published private(set) var approvalsProblem: String?
     @Published private(set) var pendingCount = 0
@@ -370,19 +380,22 @@ private final class AssistantWorkspaceState: ObservableObject {
         } catch {}
     }
 
-    func loadSessions(append: Bool = false) async {
+    func loadSessions(page target: Int? = nil) async {
         guard !sessionBusy else { return }
+        let pageNumber = target ?? sessionPage
         sessionBusy = true
         defer { sessionBusy = false }
         sessionProblem = nil
         do {
-            let page = try await api.get(AssistantPage<AssistantSession>.self, "assistant/sessions",
-                                         query: assistantPageQuery(offset: append ? sessions.count : 0))
-            sessions = append ? sessions + page.items : page.items
-            sessionsHaveMore = page.hasMore
+            let (page, resolvedPage) = try await api.assistantListPage(AssistantSession.self, path: "assistant/sessions", page: pageNumber)
+            try Task.checkCancellation()
+            sessions = page.items
+            sessionPage = resolvedPage
+            sessionPageCount = page.pageCount(from: resolvedPage)
+            sessionTotalIsKnown = page.totalIsKnown
             if let id = selectedId, let updated = sessions.first(where: { $0.id == id }) {
                 selected = updated
-            } else if selected == nil && !append {
+            } else if selected == nil {
                 select(sessions.first)
             }
         } catch where !Task.isCancelled {
@@ -411,8 +424,9 @@ private final class AssistantWorkspaceState: ObservableObject {
         do {
             let bytes = try await api.data("assistant/sessions", method: "POST", body: ["title": "新对话"]).0
             let session = try api.decode(AssistantSession.self, bytes)
-            sessions.insert(session, at: 0)
+            sessionBusy = false
             select(session)
+            await loadSessions(page: 1)
             return true
         } catch {
             sessionProblem = assistantError(error)
@@ -427,7 +441,7 @@ private final class AssistantWorkspaceState: ObservableObject {
         do {
             _ = try await api.data("assistant/sessions/\(session.id)", method: "DELETE")
             sessions.removeAll { $0.id == session.id }
-            if selectedId == session.id { select(sessions.first) }
+            if selectedId == session.id { select(nil) }
             drafts[session.id] = nil
             submissions[session.id] = nil
         } catch {
@@ -607,20 +621,20 @@ private final class AssistantWorkspaceState: ObservableObject {
         serverBusy = value.busy || activeRunId != nil
     }
 
-    func loadApprovals(append: Bool = false) async {
-        guard !append || (!approvalsLoading && approvals?.hasMore == true) else { return }
+    func loadApprovals(page target: Int? = nil) async {
+        let pageNumber = target ?? approvalPage
         let token = UUID()
         let tab = approvalsTab
         approvalsRead = token
         approvalsLoading = true
         approvalsProblem = nil
-        let old = append ? approvals?.items ?? [] : []
         defer { if approvalsRead == token { approvalsLoading = false } }
         do {
-            let page = try await api.get(AssistantPage<AssistantProposal>.self, "assistant/approvals",
-                                         query: assistantPageQuery(offset: old.count) + [.init(name: "tab", value: tab.rawValue)])
+            let (page, resolvedPage) = try await api.assistantListPage(AssistantProposal.self, path: "assistant/approvals",
+                                                                      page: pageNumber, query: [.init(name: "tab", value: tab.rawValue)])
             guard approvalsRead == token, approvalsTab == tab, !Task.isCancelled else { return }
-            approvals = page.prepending(old)
+            approvals = page
+            approvalPage = resolvedPage
             pendingCount = page.pendingCount ?? 0
         } catch where !Task.isCancelled {
             if approvalsRead == token { approvalsProblem = assistantError(error) }
@@ -649,40 +663,46 @@ private struct AssistantSessionPicker: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                if let problem = state.sessionProblem {
-                    RetryView(message: problem) { Task { await state.loadSessions() } }
-                }
-                ForEach(state.sessions) { session in
-                    Button { onSelect(session) } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(session.title)
-                                if let updated = session.updatedAt {
-                                    Text(adminDate(updated)).font(.caption).foregroundStyle(.secondary)
+            ScrollViewReader { proxy in
+                List {
+                    if let problem = state.sessionProblem {
+                        RetryView(message: problem) { Task { await state.loadSessions() } }
+                    }
+                    ForEach(Array(state.sessions.enumerated()), id: \.element.id) { index, session in
+                        Button { onSelect(session) } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(session.title)
+                                    if let updated = session.updatedAt {
+                                        Text(adminDate(updated)).font(.caption).foregroundStyle(.secondary)
+                                    }
                                 }
+                                Spacer()
+                                if state.selectedId == session.id { Image(systemName: "checkmark").foregroundStyle(Color.heAccent) }
                             }
-                            Spacer()
-                            if state.selectedId == session.id { Image(systemName: "checkmark").foregroundStyle(Color.heAccent) }
+                            .contentShape(Rectangle())
                         }
-                        .contentShape(Rectangle())
+                        .buttonStyle(.plain)
+                        .id(index == 0 ? "assistant-sessions-top" : session.id)
+                        .swipeActions(allowsFullSwipe: false) {
+                            Button("清除", systemImage: "trash", role: .destructive) { clearTarget = session }
+                        }
+                        .contextMenu {
+                            Button("清除对话", systemImage: "trash", role: .destructive) { clearTarget = session }
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .swipeActions(allowsFullSwipe: false) {
-                        Button("清除", systemImage: "trash", role: .destructive) { clearTarget = session }
+                    if state.sessionPageCount > 1 {
+                        PaginationBar(currentPage: state.sessionPage, totalPages: state.sessionPageCount,
+                                      totalIsKnown: state.sessionTotalIsKnown, busy: state.sessionBusy) { page in
+                            Task { await state.loadSessions(page: page) }
+                        }
                     }
-                    .contextMenu {
-                        Button("清除对话", systemImage: "trash", role: .destructive) { clearTarget = session }
+                    if state.sessionBusy { ProgressView() }
+                    if state.sessions.isEmpty && !state.sessionBusy && state.sessionProblem == nil {
+                        ContentUnavailableView("还没有对话", systemImage: "text.bubble")
                     }
                 }
-                if state.sessionsHaveMore {
-                    Button("加载更多") { Task { await state.loadSessions(append: true) } }
-                        .disabled(state.sessionBusy)
-                }
-                if state.sessionBusy { ProgressView() }
-                if state.sessions.isEmpty && !state.sessionBusy && state.sessionProblem == nil {
-                    ContentUnavailableView("还没有对话", systemImage: "text.bubble")
-                }
+                .onChange(of: state.sessionPage) { _, _ in proxy.scrollTo("assistant-sessions-top", anchor: .top) }
             }
             .refreshable { await state.loadSessions() }
             .navigationTitle("对话记录")
@@ -717,10 +737,13 @@ private struct AssistantCapabilities: Decodable {
 private struct AssistantPage<Item: Decodable>: Decodable {
     let items: [Item]
     let hasMore: Bool
+    let total: Int?
     let pendingCount: Int?
 
-    func prepending(_ oldItems: [Item]) -> Self {
-        Self(items: oldItems + items, hasMore: hasMore, pendingCount: pendingCount)
+    var totalIsKnown: Bool { total != nil || !hasMore }
+
+    func pageCount(from currentPage: Int) -> Int {
+        total.map { PaginationBar.pageCount(for: $0, pageSize: assistantPageSize) } ?? currentPage + (hasMore ? 1 : 0)
     }
 }
 
@@ -749,7 +772,20 @@ private struct AssistantRun: Decodable {
     var terminal: Bool { assistantRunTerminal(status) }
 }
 
-private func assistantPageQuery(offset: Int = 0, limit: Int = 50) -> [URLQueryItem] {
+private let assistantPageSize = 50
+
+private extension API {
+    func assistantListPage<Item: Decodable>(_ type: Item.Type, path: String, page: Int,
+                                            query: [URLQueryItem] = []) async throws -> (AssistantPage<Item>, Int) {
+        let result = try await get(AssistantPage<Item>.self, path,
+                                   query: query + assistantPageQuery(offset: (page - 1) * assistantPageSize))
+        let lastPage = result.pageCount(from: page)
+        guard page > lastPage else { return (result, page) }
+        return try await assistantListPage(type, path: path, page: lastPage, query: query)
+    }
+}
+
+private func assistantPageQuery(offset: Int = 0, limit: Int = assistantPageSize) -> [URLQueryItem] {
     [.init(name: "offset", value: String(offset)), .init(name: "limit", value: String(limit))]
 }
 
@@ -1173,7 +1209,9 @@ private struct AssistantProposalDetail: View {
     @State private var action: AssistantActionResult?
     @State private var targets: [[String: AssistantValue]] = []
     @State private var loadedTargets = false
-    @State private var hasMoreTargets = false
+    @State private var targetPage = 1
+    @State private var targetPageCount = 1
+    @State private var targetTotalIsKnown = true
     @State private var targetsLoading = false
     @State private var targetProblem: String?
     @State private var problem: String?
@@ -1200,28 +1238,31 @@ private struct AssistantProposalDetail: View {
     }
 
     var body: some View {
-        List {
-            Section {
-                VStack(alignment: .leading, spacing: 8) {
-                    AssistantStatusBadge(state: visibleState)
-                    Text(proposal.targetLabel).font(.title2.weight(.semibold))
-                    if !proposal.reason.isEmpty { Text(proposal.reason).foregroundStyle(.secondary) }
+        ScrollViewReader { proxy in
+            List {
+                Section {
+                    VStack(alignment: .leading, spacing: 8) {
+                        AssistantStatusBadge(state: visibleState)
+                        Text(proposal.targetLabel).font(.title2.weight(.semibold))
+                        if !proposal.reason.isEmpty { Text(proposal.reason).foregroundStyle(.secondary) }
+                    }
+                    LabeledContent("影响范围", value: "\(proposal.impactCount) 项")
+                    LabeledContent("可逆性", value: proposal.reversibility)
+                    if pending { LabeledContent("有效期至", value: adminDate(proposal.expiresAt)) }
+                } header: {
+                    Text(proposal.kindLabel)
                 }
-                LabeledContent("影响范围", value: "\(proposal.impactCount) 项")
-                LabeledContent("可逆性", value: proposal.reversibility)
-                if pending { LabeledContent("有效期至", value: adminDate(proposal.expiresAt)) }
-            } header: {
-                Text(proposal.kindLabel)
+                if !proposal.before.isEmpty {
+                    Section("变更前") { AssistantFields(fields: proposal.before) }
+                }
+                if !proposal.after.isEmpty {
+                    Section("变更后") { AssistantFields(fields: proposal.after) }
+                }
+                affectedTargets
+                decisionSection
+                if action != nil || jobId != nil { resultSection }
             }
-            if !proposal.before.isEmpty {
-                Section("变更前") { AssistantFields(fields: proposal.before) }
-            }
-            if !proposal.after.isEmpty {
-                Section("变更后") { AssistantFields(fields: proposal.after) }
-            }
-            affectedTargets
-            decisionSection
-            if action != nil || jobId != nil { resultSection }
+            .onChange(of: targetPage) { _, _ in proxy.scrollTo("assistant-targets-top", anchor: .top) }
         }
         .navigationTitle("操作建议")
         .navigationBarTitleDisplayMode(.inline)
@@ -1236,7 +1277,7 @@ private struct AssistantProposalDetail: View {
     }
 
     private var affectedTargets: some View {
-        Section("影响对象") {
+        Section {
             if targetsLoading && targets.isEmpty { ProgressView("正在读取影响对象") }
             if targets.isEmpty && loadedTargets {
                 Text("服务器未列出独立对象。").foregroundStyle(.secondary)
@@ -1256,14 +1297,18 @@ private struct AssistantProposalDetail: View {
                     }
                 }
             }
-            if hasMoreTargets {
-                Button("加载更多影响对象") { Task { await loadTargets(append: true) } }
-                    .disabled(targetsLoading)
+            if targetPageCount > 1 {
+                PaginationBar(currentPage: targetPage, totalPages: targetPageCount,
+                              totalIsKnown: targetTotalIsKnown, busy: targetsLoading) { page in
+                    Task { await loadTargets(page: page) }
+                }
             }
             if let targetProblem {
                 Text(targetProblem).foregroundStyle(.red).font(.footnote)
                 Button("重新读取影响对象") { Task { await loadTargets() } }.disabled(targetsLoading)
             }
+        } header: {
+            Text("影响对象").id("assistant-targets-top")
         }
     }
 
@@ -1318,18 +1363,19 @@ private struct AssistantProposalDetail: View {
         ][status] ?? status
     }
 
-    private func loadTargets(append: Bool = false) async {
+    private func loadTargets(page requested: Int? = nil) async {
         guard !targetsLoading else { return }
         targetsLoading = true
         targetProblem = nil
         defer { targetsLoading = false }
         do {
-            let page = try await api.get(AssistantPage<[String: AssistantValue]>.self,
-                                         "assistant/proposals/\(proposal.id)/targets",
-                                         query: assistantPageQuery(offset: append ? targets.count : 0))
+            let (page, resolvedPage) = try await api.assistantListPage([String: AssistantValue].self,
+                path: "assistant/proposals/\(proposal.id)/targets", page: requested ?? targetPage)
             try Task.checkCancellation()
-            targets = append ? targets + page.items : page.items
-            hasMoreTargets = page.hasMore
+            targets = page.items
+            targetPage = resolvedPage
+            targetPageCount = page.pageCount(from: resolvedPage)
+            targetTotalIsKnown = page.totalIsKnown
             loadedTargets = true
         } catch where !Task.isCancelled {
             targetProblem = assistantError(error)
