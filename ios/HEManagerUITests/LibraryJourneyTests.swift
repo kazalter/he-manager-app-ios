@@ -692,6 +692,25 @@ final class LibraryJourneyTests: XCTestCase {
         XCTAssertTrue(post101.waitForExistence(timeout: 10))
         post101.tap()
 
+        let clip = app.staticTexts["clip.mp4"]
+        XCTAssertTrue(waitAndScrollDownTo(clip, in: app, timeout: 10, maxSwipes: 5))
+        clip.tap()
+        let player = element("nativePlayer", in: app)
+        XCTAssertTrue(player.waitForExistence(timeout: 8))
+        XCTAssertEqual(player.frame.minY, app.frame.minY, accuracy: 4)
+        XCTAssertEqual(player.frame.maxY, app.frame.maxY, accuracy: 4)
+        XCTAssertFalse(app.navigationBars["clip.mp4"].exists)
+        let playerTap = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+        let settings = app.buttons["video-more-menu"]
+        if !settings.exists { playerTap.tap() }
+        XCTAssertTrue(settings.waitForExistence(timeout: 8))
+        XCTAssertTrue(element("视频进度", in: app).waitForExistence(timeout: 8))
+        keepScreenshot(app, name: "Pawchive 全屏视频控件")
+        let close = app.buttons["closeViewer"]
+        if !close.exists { playerTap.tap() }
+        close.tap()
+        XCTAssertTrue(app.navigationBars["帖子详情"].waitForExistence(timeout: 8))
+
         let previewButton = element("pawchive-preview-download", in: app)
         XCTAssertTrue(previewButton.waitForExistence(timeout: 10))
         XCTAssertTrue(waitForEnabled(previewButton, timeout: 10))

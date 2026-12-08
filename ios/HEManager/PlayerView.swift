@@ -125,6 +125,7 @@ final class Playback: ObservableObject {
         didSet { currentMedia = media }
     }
     private var shelf: Shelf?
+    private var videoURL: URL?
     private var prefix: Double = 0
     private var periodic: Any?
     private var playerEvents = Set<AnyCancellable>()
@@ -145,6 +146,7 @@ final class Playback: ObservableObject {
     private var audibleGroup: AVMediaSelectionGroup?
     private var legibleGroup: AVMediaSelectionGroup?
 
+    private var kind: MediaKind? { videoURL == nil ? media?.kind : .video }
     private var track: AudioTrack? { tracks.indices.contains(selected) ? tracks[selected] : nil }
     var currentTrackTitle: String {
         track?.title ?? currentMedia?.title ?? ""
@@ -178,6 +180,10 @@ final class Playback: ObservableObject {
 
     func isPrepared(for mediaID: Int) -> Bool {
         media?.id == mediaID && active && problem == nil
+    }
+
+    func isPrepared(for url: URL) -> Bool {
+        videoURL == url && active && problem == nil
     }
 
     func setPageActive(_ isActive: Bool) {
@@ -233,8 +239,17 @@ final class Playback: ObservableObject {
         }
     }
 
+    func prepareVideo(at url: URL) async {
+        stop()
+        videoURL = url
+        observeAudioSession()
+        await play(index: 0)
+    }
+
     func play(index: Int, offset: Double = 0) async {
-        guard let media, media.kind != .audio || tracks.indices.contains(index) else { return }
+        guard media != nil || videoURL != nil else { return }
+        let kind = kind
+        guard kind != .audio || tracks.indices.contains(index) else { return }
         player.pause()
         save(force: true)
         clearPlayer()
@@ -247,7 +262,7 @@ final class Playback: ObservableObject {
         publishNowPlaying()
         do {
             var start: Double = 0
-            if media.kind == .audio {
+            if kind == .audio {
                 for n in 0..<index { start += try await length(at: n, request: request) }
             }
             try validate(request)
@@ -255,7 +270,7 @@ final class Playback: ObservableObject {
             guard try await asset.load(.isPlayable) else { throw ServerError("系统播放器不支持此文件的编码。") }
             try validate(request)
             if pageActive {
-                let mode: AVAudioSession.Mode = media.kind == .audio ? .default : .moviePlayback
+                let mode: AVAudioSession.Mode = kind == .audio ? .default : .moviePlayback
                 try await PlaybackAudioSession.activate(for: sessionID, mode: mode, force: sessionNeedsReactivation)
                 try validate(request)
                 sessionNeedsReactivation = false
@@ -272,7 +287,7 @@ final class Playback: ObservableObject {
                 if !gotThere { throw ServerError("无法跳转到上次播放的位置。") }
             }
             observe(item, request: request)
-            if media.kind == .video {
+            if kind == .video {
                 inspectMediaSelectionGroups(item: item, request: request)
             }
             active = true
@@ -318,7 +333,7 @@ final class Playback: ObservableObject {
         let restart = completed || (duration > 0 && elapsed >= duration)
         if sessionNeedsReactivation {
             let request = generation
-            let mode: AVAudioSession.Mode = media?.kind == .audio ? .default : .moviePlayback
+            let mode: AVAudioSession.Mode = kind == .audio ? .default : .moviePlayback
             Task { [weak self] in
                 guard let self else { return }
                 try? await PlaybackAudioSession.activate(for: self.sessionID, mode: mode, force: true)
@@ -429,6 +444,7 @@ final class Playback: ObservableObject {
         wantsPlayback = false
         media = nil
         shelf = nil
+        videoURL = nil
         PlaybackAudioSession.deactivate(for: sessionID)
     }
 
@@ -548,12 +564,12 @@ final class Playback: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 guard let self, self.generation == request else { return }
-                if self.media?.kind == .video, !self.pauseAtEndOnce, self.videoPlaybackOrder == .loopOne,
+                if self.kind == .video, !self.pauseAtEndOnce, self.videoPlaybackOrder == .loopOne,
                    self.wantsPlayback, self.pageActive, !self.interrupted {
                     self.seek(to: 0, autoPlay: true)
                     return
                 }
-                self.completed = self.media?.kind != .audio || self.selected == self.tracks.count - 1
+                self.completed = self.kind != .audio || self.selected == self.tracks.count - 1
                 self.wantsPlayback = false
                 self.save(force: true)
                 self.publishNowPlaying()
@@ -701,6 +717,7 @@ final class Playback: ObservableObject {
     }
 
     private func stream(_ index: Int) throws -> URL {
+        if let videoURL { return videoURL }
         guard let work = media, let shelf else { throw CancellationError() }
         let path = work.kind == .audio ? "audio/\(work.id)/track/\(index + 1)" : "mobile/stream/\(work.id)"
         return shelf.api.playbackURL(path)
@@ -715,8 +732,50 @@ final class Playback: ObservableObject {
     }
 }
 
+private enum PlayerSource {
+    case library(Media)
+    case remoteVideo(url: URL, title: String, artist: String?)
+
+    var libraryMedia: Media? {
+        if case .library(let media) = self { return media }
+        return nil
+    }
+
+    var title: String {
+        switch self {
+        case .library(let media): media.title
+        case .remoteVideo(_, let title, _): title
+        }
+    }
+
+    var artist: String? {
+        switch self {
+        case .library(let media): media.artist
+        case .remoteVideo(_, _, let artist): artist
+        }
+    }
+
+    enum ID: Hashable {
+        case library(Int)
+        case remoteVideo(URL)
+    }
+
+    var id: ID {
+        switch self {
+        case .library(let media): .library(media.id)
+        case .remoteVideo(let url, _, _): .remoteVideo(url)
+        }
+    }
+}
+
 struct PlayerView: View {
-    let media: Media
+    private struct VideoTaskID: Equatable {
+        let source: PlayerSource.ID
+        let attempt: Int
+        let isActive: Bool
+    }
+
+    private let source: PlayerSource
     var isActive: Bool = true
     var positionText: String? = nil
     var safeInsets: EdgeInsets = .init()
@@ -754,7 +813,7 @@ struct PlayerView: View {
         onLoadMorePlaylist: (() -> Void)? = nil,
         onFavoriteChanged: ((Bool) -> Void)? = nil
     ) {
-        self.media = media
+        self.source = .library(media)
         self.isActive = isActive
         self.positionText = positionText
         self.safeInsets = safeInsets
@@ -771,13 +830,21 @@ struct PlayerView: View {
         self.onFavoriteChanged = onFavoriteChanged
     }
 
+    init(videoURL: URL, title: String, artist: String?, safeInsets: EdgeInsets,
+         onClose: @escaping () -> Void, onChromeChange: @escaping (Bool) -> Void) {
+        self.source = .remoteVideo(url: videoURL, title: title, artist: artist)
+        self.safeInsets = safeInsets
+        self.onClose = onClose
+        self.onChromeChange = onChromeChange
+    }
+
     var body: some View {
         Group {
-            if media.kind == .audio {
+            if let media = source.libraryMedia, media.kind == .audio {
                 AudioPlayerContent(media: media, playback: shelf.audioPlayback)
             } else {
                 VideoPlayerDeck(
-                    media: media,
+                    source: source,
                     playback: videoPlayback,
                     isActive: isActive,
                     positionText: positionText,
@@ -796,17 +863,20 @@ struct PlayerView: View {
                 ) {
                     attempt += 1
                 }
-                .task(id: "\(media.id)/\(attempt)/\(isActive)") {
+                .task(id: VideoTaskID(source: source.id, attempt: attempt, isActive: isActive)) {
                     videoPlayback.setPageActive(isActive)
                     guard isActive else { return }
                     // Stop any background audio before video takes over audio playback.
                     if shelf.audioPlayback.currentMedia != nil {
                         shelf.audioPlayback.stop()
                     }
-                    if videoPlayback.isPrepared(for: media.id) {
-                        videoPlayback.resume()
-                    } else {
-                        await videoPlayback.prepare(media, shelf: shelf)
+                    switch source {
+                    case .library(let media):
+                        if videoPlayback.isPrepared(for: media.id) { videoPlayback.resume() }
+                        else { await videoPlayback.prepare(media, shelf: shelf) }
+                    case .remoteVideo(let url, _, _):
+                        if videoPlayback.isPrepared(for: url) { videoPlayback.resume() }
+                        else { await videoPlayback.prepareVideo(at: url) }
                     }
                 }
                 .onChange(of: phase) { _, value in
@@ -994,7 +1064,7 @@ private struct VideoPlayerDeck: View {
         let text: String
     }
 
-    let media: Media
+    let source: PlayerSource
     @ObservedObject var playback: Playback
     let isActive: Bool
     let positionText: String?
@@ -1045,7 +1115,7 @@ private struct VideoPlayerDeck: View {
     @State private var sleepTask: Task<Void, Never>?
 
     init(
-        media: Media,
+        source: PlayerSource,
         playback: Playback,
         isActive: Bool,
         positionText: String?,
@@ -1063,7 +1133,7 @@ private struct VideoPlayerDeck: View {
         onFavoriteChanged: ((Bool) -> Void)?,
         retry: @escaping () -> Void
     ) {
-        self.media = media
+        self.source = source
         self.playback = playback
         self.isActive = isActive
         self.positionText = positionText
@@ -1080,7 +1150,7 @@ private struct VideoPlayerDeck: View {
         self.onLoadMorePlaylist = onLoadMorePlaylist
         self.onFavoriteChanged = onFavoriteChanged
         self.retry = retry
-        self._isFavorite = State(initialValue: media.favorite)
+        self._isFavorite = State(initialValue: source.libraryMedia?.favorite ?? false)
     }
 
     private var playbackOrder: VideoPlaybackOrder {
@@ -1278,8 +1348,8 @@ private struct VideoPlayerDeck: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .ignoresSafeArea()
         .environment(\.colorScheme, .dark)
-        .onChange(of: media.favorite) { _, newValue in
-            isFavorite = newValue
+        .onChange(of: source.libraryMedia?.favorite) { _, newValue in
+            isFavorite = newValue ?? false
         }
         .onChange(of: rate, initial: true) { _, newRate in
             playback.setRate(newRate)
@@ -1373,7 +1443,7 @@ private struct VideoPlayerDeck: View {
 
             if showControls && playback.problem == nil {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(media.title)
+                    Text(source.title)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white)
                         .lineLimit(1)
@@ -1388,7 +1458,7 @@ private struct VideoPlayerDeck: View {
                                 .padding(.vertical, 2)
                                 .background(.white.opacity(0.16), in: Capsule())
                         }
-                        if let artist = media.artist, !artist.isEmpty {
+                        if let artist = source.artist, !artist.isEmpty {
                             Text(artist)
                                 .font(.caption2.weight(.medium))
                                 .foregroundStyle(.white.opacity(0.76))
@@ -1403,20 +1473,22 @@ private struct VideoPlayerDeck: View {
 
                 // Grouped frosted action capsule for cleaner portrait rhythm & wider title space.
                 HStack(spacing: 2) {
-                    Button {
-                        toggleFavorite()
-                    } label: {
-                        Image(systemName: isFavorite ? "heart.fill" : "heart")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(isFavorite ? HETheme.rose : .white)
-                            .symbolEffect(.bounce, value: isFavorite)
-                            .frame(width: 36, height: 36)
-                            .contentShape(Rectangle())
+                    if let media = source.libraryMedia {
+                        Button {
+                            toggleFavorite(media)
+                        } label: {
+                            Image(systemName: isFavorite ? "heart.fill" : "heart")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(isFavorite ? HETheme.rose : .white)
+                                .symbolEffect(.bounce, value: isFavorite)
+                                .frame(width: 36, height: 36)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(HETactileButtonStyle(scale: 0.90))
+                        .disabled(savingFavorite)
+                        .accessibilityIdentifier("video-favorite-toggle")
+                        .accessibilityLabel(isFavorite ? "取消收藏视频" : "收藏视频")
                     }
-                    .buttonStyle(HETactileButtonStyle(scale: 0.90))
-                    .disabled(savingFavorite)
-                    .accessibilityIdentifier("video-favorite-toggle")
-                    .accessibilityLabel(isFavorite ? "取消收藏视频" : "收藏视频")
 
                     if pip.isPossible {
                         Button {
@@ -1597,6 +1669,7 @@ private struct VideoPlayerDeck: View {
     }
 
     private var videoTechnicalSummary: String? {
+        guard let media = source.libraryMedia else { return nil }
         var parts: [String] = []
         if let w = media.width, let h = media.height, w > 0, h > 0 {
             parts.append("\(w)×\(h)")
@@ -2078,7 +2151,7 @@ private struct VideoPlayerDeck: View {
         playback.pauseAtEndOnce = false
     }
 
-    private func toggleFavorite() {
+    private func toggleFavorite(_ media: Media) {
         guard !savingFavorite else { return }
         let target = !isFavorite
         HEHaptics.medium()

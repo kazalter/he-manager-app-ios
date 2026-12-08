@@ -1,4 +1,3 @@
-import AVKit
 import SwiftUI
 
 @MainActor
@@ -1706,7 +1705,13 @@ struct PawchivePostDetailView: View {
             }
         }
         .fullScreenCover(item: $videoPreviewAttachment) { attachment in
-            PawchiveVideoPreviewSheet(attachment: attachment, postTitle: activePost.displayTitle)
+            if let ref = attachment.streamRef {
+                PawchiveVideoView(
+                    url: shelf.api.pawchiveMediaPlaybackURL(ref: ref),
+                    title: attachment.filename.isEmpty ? activePost.displayTitle : attachment.filename,
+                    artist: activePost.creatorName
+                )
+            }
         }
         .sheet(isPresented: Binding(
             get: { previewSelections != nil },
@@ -2910,69 +2915,25 @@ private struct PawchiveSlidePage: View {
     }
 }
 
-private struct PawchiveVideoPreviewSheet: View {
-    let attachment: PawchiveAttachment
-    let postTitle: String
-    @EnvironmentObject private var shelf: Shelf
+private struct PawchiveVideoView: View {
+    let url: URL
+    let title: String
+    let artist: String
+
     @Environment(\.dismiss) private var dismiss
-    @State private var player: AVPlayer?
-    @State private var error: String?
+    @State private var chromeVisible = false
+    @State private var safeInsets = WindowSafeAreaObserver.currentInsets()
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                Color.black.ignoresSafeArea()
-                if let error {
-                    VStack(spacing: 12) {
-                        Text(error)
-                            .font(.callout)
-                            .foregroundStyle(.white.opacity(0.85))
-                            .multilineTextAlignment(.center)
-                        Button("关闭") { dismiss() }
-                            .buttonStyle(.borderedProminent)
-                    }
-                    .padding()
-                } else if let player {
-                    VideoPlayer(player: player)
-                        .ignoresSafeArea(edges: .bottom)
-                } else {
-                    ProgressView("准备视频播放…")
-                        .tint(.white)
-                        .foregroundStyle(.white)
-                }
-            }
-            .navigationTitle(attachment.filename.isEmpty ? postTitle : attachment.filename)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarColorScheme(.dark, for: .navigationBar)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("完成") { dismiss() }
-                }
-            }
-        }
-        .onAppear { startPlayback() }
-        .onDisappear { stopPlayback() }
-    }
-
-    private func startPlayback() {
-        guard let ref = attachment.streamRef else {
-            error = "视频播放引用不可用。"
-            return
-        }
-        let url = shelf.api.pawchiveMediaPlaybackURL(ref: ref)
-        DispatchQueue.global(qos: .userInitiated).async {
-            let session = AVAudioSession.sharedInstance()
-            try? session.setCategory(.playback, mode: .moviePlayback)
-            try? session.setActive(true)
-        }
-        let newPlayer = AVPlayer(url: url)
-        player = newPlayer
-        newPlayer.play()
-    }
-
-    private func stopPlayback() {
-        player?.pause()
-        player?.replaceCurrentItem(with: nil)
-        player = nil
+        PlayerView(videoURL: url, title: title, artist: artist, safeInsets: safeInsets,
+                   onClose: { dismiss() }, onChromeChange: { chromeVisible = $0 })
+            .background(Color.black.ignoresSafeArea())
+            .background(WindowSafeAreaObserver { safeInsets = $0 })
+            .ignoresSafeArea()
+            .statusBarHidden(!chromeVisible)
+            .persistentSystemOverlays(chromeVisible ? .automatic : .hidden)
+            .tint(.white)
+            .onAppear { OrientationLock.shared.enterVideoPortrait() }
+            .onDisappear { OrientationLock.shared.restoreDefault() }
     }
 }
