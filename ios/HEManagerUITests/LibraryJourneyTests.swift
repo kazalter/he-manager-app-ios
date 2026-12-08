@@ -658,11 +658,34 @@ final class LibraryJourneyTests: XCTestCase {
         keepScreenshot(app, name: "Pawchive 作者与作品")
 
         let pagePicker = element("pagination-jump", in: app)
-        XCTAssertTrue(pagePicker.waitForExistence(timeout: 8))
+        XCTAssertFalse(pagePicker.isHittable, "帖子分页应放在列表末尾")
+        XCTAssertTrue(scrollDownTo(pagePicker, in: app, maxSwipes: 30, requireHittable: true))
         pagePicker.tap()
         let secondPage = app.buttons["pagination-page-2"]
         XCTAssertTrue(secondPage.waitForExistence(timeout: 8))
         secondPage.tap()
+        let post151 = element("pawchive-post-pawchive:fanbox:fixture-artist:post-151", in: app)
+        XCTAssertTrue(waitAndScrollDownTo(post151, in: app, timeout: 12, maxSwipes: 6))
+        post151.tap()
+        let openReader = element("pawchive-open-image-reader", in: app)
+        XCTAssertTrue(openReader.waitForExistence(timeout: 8))
+        openReader.tap()
+        let activeImage = element("readerImage", in: app)
+        let center = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        if !activeImage.waitForExistence(timeout: 4), element("imageStrip", in: app).exists {
+            if !app.buttons["阅读方式"].exists { center.tap() }
+            app.buttons["阅读方式"].tap()
+            app.buttons["单页翻阅"].tap()
+        }
+        XCTAssertTrue(activeImage.waitForExistence(timeout: 8))
+        let toPrevious = app.coordinate(withNormalizedOffset: CGVector(dx: 0.18, dy: 0.5))
+        toPrevious.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.82, dy: 0.5)))
+        await fulfillment(of: [expectation(for: NSPredicate(format: "label == %@", "art-150.jpg"), evaluatedWith: activeImage)], timeout: 8)
+        if !app.buttons["closeViewer"].exists { center.tap() }
+        app.buttons["closeViewer"].tap()
+        XCTAssertTrue(app.staticTexts["Fixture Pawchive gallery entry 150"].waitForExistence(timeout: 8))
+        back(app)
+
         let post152 = element("pawchive-post-pawchive:fanbox:fixture-artist:post-152", in: app)
         XCTAssertTrue(waitAndScrollDownTo(post152, in: app, timeout: 12, maxSwipes: 6))
         XCTAssertFalse(post101.isHittable)
@@ -672,6 +695,7 @@ final class LibraryJourneyTests: XCTestCase {
         XCTAssertTrue(attachmentLayout.waitForExistence(timeout: 8))
         attachmentLayout.tap()
         app.buttons["4 列网格"].tap()
+        XCTAssertFalse(pagePicker.isHittable, "附件分页应放在列表末尾")
         XCTAssertTrue(scrollDownTo(pagePicker, in: app, maxSwipes: 12, requireHittable: true))
         pagePicker.tap()
         let pageInput = app.textFields["pagination-input"]
@@ -687,7 +711,7 @@ final class LibraryJourneyTests: XCTestCase {
 
         XCTAssertTrue(post152.waitForExistence(timeout: 8), "从详情返回时保留当前帖子页")
         let previousPage = app.buttons["pagination-prev"]
-        XCTAssertTrue(previousPage.waitForExistence(timeout: 8))
+        XCTAssertTrue(scrollDownTo(previousPage, in: app, maxSwipes: 6, requireHittable: true))
         previousPage.tap()
         XCTAssertTrue(post101.waitForExistence(timeout: 10))
         post101.tap()
@@ -744,7 +768,7 @@ final class LibraryJourneyTests: XCTestCase {
         signOutFromMore(app)
     }
 
-    @MainActor func testDiscoverViewModesAndPawchiveReader() async throws {
+    @MainActor func testDiscoverViewModes() async throws {
         let app = try await startFixture(readyMediaID: nil)
 
         switchTab("发现", in: app)
@@ -784,8 +808,12 @@ final class LibraryJourneyTests: XCTestCase {
         xDisplay.tap()
         app.buttons["详细列表"].tap()
         back(app)
+        signOutFromMore(app)
+    }
 
-        // Pawchive directory + creator posts view modes + dual-mode continuous image reader
+    @MainActor func testPawchiveMixedReader() async throws {
+        let app = try await startFixture(readyMediaID: nil)
+        switchTab("发现", in: app)
         element("external-catalog-Pawchive", in: app).tap()
         XCTAssertTrue(element("pawchive-view", in: app).waitForExistence(timeout: 10))
         let creatorsDisplay = element("pawchive-creators-display-mode", in: app)
@@ -833,23 +861,49 @@ final class LibraryJourneyTests: XCTestCase {
         let swipeStart = app.coordinate(withNormalizedOffset: CGVector(dx: 0.82, dy: 0.5))
         let swipeEnd = app.coordinate(withNormalizedOffset: CGVector(dx: 0.18, dy: 0.5))
 
-        // Swipe from cover.jpg -> page2.jpg (still post-101)
         swipeStart.press(forDuration: 0.05, thenDragTo: swipeEnd)
-        try await Task.sleep(for: .seconds(1))
+        await fulfillment(of: [expectation(for: NSPredicate(format: "label == %@", "page2.jpg"), evaluatedWith: readerImage)], timeout: 8)
 
-        // Swipe from page2.jpg -> directly bridges into post-102 (retry-1.jpg)
+        swipeStart.press(forDuration: 0.05, thenDragTo: swipeEnd)
+        let video = element("pawchiveActiveVideo", in: app)
+        XCTAssertTrue(video.waitForExistence(timeout: 8), "同帖的图片应顺序接上视频")
         swipeStart.press(forDuration: 0.05, thenDragTo: swipeEnd)
         let post102Notice = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Fixture Pawchive retry gallery")).firstMatch
-        XCTAssertTrue(post102Notice.waitForExistence(timeout: 10), "左右翻页应直接接上下一篇含图帖子 post-102")
+        XCTAssertTrue(post102Notice.waitForExistence(timeout: 8), "视频应接上下一帖的图片")
 
-        // Wait for toast if any, then swipe again: must skip post-103 (zip) and post-104 (video) to post-105
-        try await Task.sleep(for: .seconds(2))
         swipeStart.press(forDuration: 0.05, thenDragTo: swipeEnd)
-        let post105Notice = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Fixture Pawchive gallery entry 105")).firstMatch
-        XCTAssertTrue(post105Notice.waitForExistence(timeout: 10), "应自动跳过无图帖子并接上 post-105")
+        XCTAssertTrue(video.waitForExistence(timeout: 8), "应跳过不支持的附件并进入下一篇视频帖")
 
-        // Switch to strip mode (Scheme B: bottom pull-up direct append without divider)
-        try await Task.sleep(for: .seconds(2))
+        let fullscreen = app.buttons["video-fullscreen-toggle"]
+        if !fullscreen.exists { center.tap() }
+        XCTAssertTrue(fullscreen.waitForExistence(timeout: 8))
+        fullscreen.tap()
+        await fulfillment(of: [expectation(for: NSPredicate { _, _ in app.frame.width > app.frame.height },
+                                            evaluatedWith: app)], timeout: 8)
+        swipeStart.press(forDuration: 0.05, thenDragTo: swipeEnd)
+        await fulfillment(of: [expectation(for: NSPredicate(format: "label == %@", "art-105.jpg"), evaluatedWith: readerImage)], timeout: 8)
+        XCTAssertGreaterThan(app.frame.width, app.frame.height, "横屏切到图片后保持横屏")
+        swipeEnd.press(forDuration: 0.05, thenDragTo: swipeStart)
+        XCTAssertTrue(video.waitForExistence(timeout: 8))
+        if !fullscreen.exists { center.tap() }
+        XCTAssertTrue(fullscreen.waitForExistence(timeout: 8))
+        fullscreen.tap()
+        await fulfillment(of: [expectation(for: NSPredicate { _, _ in app.frame.height > app.frame.width },
+                                            evaluatedWith: app)], timeout: 8)
+
+        let pullStart = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.24))
+        let pullEnd = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.79))
+        pullStart.press(forDuration: 0.05, thenDragTo: pullEnd)
+        XCTAssertTrue(app.staticTexts["Fixture Pawchive video only"].waitForExistence(timeout: 8), "下滑退出后应显示正在看的帖子详情")
+        XCTAssertTrue(app.navigationBars["帖子详情"].exists)
+        back(app)
+
+        let post102 = element("pawchive-post-pawchive:fanbox:fixture-artist:post-102", in: app)
+        XCTAssertTrue(waitAndScrollDownTo(post102, in: app, timeout: 10, maxSwipes: 4))
+        post102.tap()
+        XCTAssertTrue(openReader.waitForExistence(timeout: 8))
+        openReader.tap()
+        XCTAssertTrue(readerImage.waitForExistence(timeout: 8))
         if !app.buttons["阅读方式"].exists { center.tap() }
         XCTAssertTrue(app.buttons["阅读方式"].waitForExistence(timeout: 6))
         app.buttons["阅读方式"].tap()
@@ -895,7 +949,7 @@ final class LibraryJourneyTests: XCTestCase {
         app.buttons["单页翻阅"].tap()
         XCTAssertTrue(readerImage.waitForExistence(timeout: 8))
         edgeStart.press(forDuration: 0.05, thenDragTo: edgeEnd)
-        XCTAssertTrue(readerImage.exists, "单页翻阅中的右滑仍在阅读器内")
+        XCTAssertTrue(element("pawchiveMediaPager", in: app).exists, "单页翻阅中的右滑仍在混排阅读器内")
         if !app.buttons["closeViewer"].exists { center.tap() }
         app.buttons["closeViewer"].tap()
         back(app)

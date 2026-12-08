@@ -830,12 +830,17 @@ struct PlayerView: View {
         self.onFavoriteChanged = onFavoriteChanged
     }
 
-    init(videoURL: URL, title: String, artist: String?, safeInsets: EdgeInsets,
-         onClose: @escaping () -> Void, onChromeChange: @escaping (Bool) -> Void) {
+    init(videoURL: URL, title: String, artist: String?, isActive: Bool, positionText: String?, safeInsets: EdgeInsets,
+         onClose: @escaping () -> Void, onChromeChange: @escaping (Bool) -> Void,
+         onLockChange: @escaping (Bool) -> Void, onVideoEnded: ((VideoPlaybackOrder) -> Void)?) {
         self.source = .remoteVideo(url: videoURL, title: title, artist: artist)
+        self.isActive = isActive
+        self.positionText = positionText
         self.safeInsets = safeInsets
         self.onClose = onClose
         self.onChromeChange = onChromeChange
+        self.onLockChange = onLockChange
+        self.onVideoEnded = onVideoEnded
     }
 
     var body: some View {

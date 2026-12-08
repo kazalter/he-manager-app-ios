@@ -977,7 +977,7 @@ private struct MangaPageThumbCell: View {
 /// Drag and presence state of the immersive stage. It lives outside `MediaStage`'s own state so a drag
 /// only redraws the two small views that read it, never the reader or player underneath.
 @MainActor
-private final class StageMotion: ObservableObject {
+final class StageMotion: ObservableObject {
     enum Drag { case none, edge, pull }
 
     @Published var offset: CGSize = .zero
@@ -996,9 +996,79 @@ private final class StageMotion: ObservableObject {
         }
         return min(1, max(0, value))
     }
+
+    func pullDownGesture(canDismiss: @escaping () -> Bool, close: @escaping () -> Void) -> some Gesture {
+        DragGesture(minimumDistance: 24)
+            .onChanged { value in
+                guard !self.dismissing, canDismiss() else {
+                    if self.drag == .pull { self.settle() }
+                    return
+                }
+                if self.drag == .none {
+                    guard value.translation.height > 18,
+                          value.translation.height > abs(value.translation.width) * 1.6 else { return }
+                    self.drag = .pull
+                    // Start from where the gesture was recognized so the picture does not jump.
+                    self.pullOrigin = value.translation
+                }
+                guard self.drag == .pull else { return }
+                self.offset = CGSize(width: value.translation.width - self.pullOrigin.width,
+                                       height: max(0, value.translation.height - self.pullOrigin.height))
+            }
+            .onEnded { value in
+                guard self.drag == .pull, !self.dismissing else { return }
+                guard canDismiss() else {
+                    self.settle()
+                    return
+                }
+                let travelled = value.translation.height - self.pullOrigin.height
+                let predicted = value.predictedEndTranslation.height - self.pullOrigin.height
+                if travelled > 110 || (predicted > 220 && value.velocity.height > 0) {
+                    self.exit(towards: .bottom, velocity: value.velocity.height, close: close)
+                } else {
+                    self.settle()
+                }
+            }
+    }
+
+    func settle() {
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+            self.offset = .zero
+        } completion: {
+            if !self.dismissing, self.offset == .zero { self.drag = .none }
+        }
+    }
+
+    /// Carries the stage off screen in the direction it was moving, then removes the cover without
+    /// the system slide-down, so a back swipe ends where the finger was heading.
+    func exit(towards edge: Edge, velocity: CGFloat = 0, close: @escaping () -> Void) {
+        guard !self.dismissing else { return }
+        self.dismissing = true
+        OrientationLock.shared.restoreDefault()
+        let size = self.size
+        var target = self.offset
+        let remaining: CGFloat
+        if edge == .bottom {
+            self.drag = .pull
+            target.height = size.height
+            remaining = size.height - self.offset.height
+        } else {
+            self.drag = .edge
+            target = CGSize(width: size.width, height: 0)
+            remaining = size.width - self.offset.width
+        }
+        let duration = min(0.28, max(0.14, Double(max(0, remaining) / max(velocity, 1200))))
+        withAnimation(.easeOut(duration: duration)) {
+            self.offset = target
+        } completion: {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { close() }
+        }
+    }
 }
 
-private struct StageMotionEffect: ViewModifier {
+struct StageMotionEffect: ViewModifier {
     @ObservedObject var motion: StageMotion
 
     func body(content: Content) -> some View {
@@ -1010,7 +1080,7 @@ private struct StageMotionEffect: ViewModifier {
     }
 }
 
-private struct StageBackdrop: View {
+struct StageBackdrop: View {
     @ObservedObject var motion: StageMotion
 
     var body: some View {
@@ -1097,7 +1167,10 @@ private struct MediaStage: View {
                                     .padding(.vertical, 92)
                                     .allowsHitTesting(!stageLocked)
                             }
-                            .simultaneousGesture(pullDownGesture, including: canPullDownToDismiss ? .all : .subviews)
+                            .simultaneousGesture(
+                                motion.pullDownGesture(canDismiss: { canPullDownToDismiss }, close: close),
+                                including: canPullDownToDismiss ? .all : .subviews
+                            )
                     }
                     .frame(width: screen.size.width, height: screen.size.height)
                     .background(WindowSafeAreaObserver { stageSafeInsets = $0 })
@@ -1134,7 +1207,7 @@ private struct MediaStage: View {
                 }
                 .onChange(of: stageLocked) { _, locked in
                     if locked, motion.drag != .none, !motion.dismissing {
-                        settle()
+                        motion.settle()
                     }
                 }
                 .onChange(of: session.index) { _, _ in
@@ -1306,40 +1379,6 @@ private struct MediaStage: View {
     }
 
 
-    private var pullDownGesture: some Gesture {
-        DragGesture(minimumDistance: 24)
-            .onChanged { value in
-                guard !motion.dismissing, canPullDownToDismiss else {
-                    if motion.drag == .pull { settle() }
-                    return
-                }
-                if motion.drag == .none {
-                    guard value.translation.height > 18,
-                          value.translation.height > abs(value.translation.width) * 1.6 else { return }
-                    motion.drag = .pull
-                    // Start from where the gesture was recognized so the picture does not jump.
-                    motion.pullOrigin = value.translation
-                }
-                guard motion.drag == .pull else { return }
-                motion.offset = CGSize(width: value.translation.width - motion.pullOrigin.width,
-                                       height: max(0, value.translation.height - motion.pullOrigin.height))
-            }
-            .onEnded { value in
-                guard motion.drag == .pull, !motion.dismissing else { return }
-                guard canPullDownToDismiss else {
-                    settle()
-                    return
-                }
-                let travelled = value.translation.height - motion.pullOrigin.height
-                let predicted = value.predictedEndTranslation.height - motion.pullOrigin.height
-                if travelled > 110 || (predicted > 220 && value.velocity.height > 0) {
-                    exit(towards: .bottom, velocity: value.velocity.height)
-                } else {
-                    settle()
-                }
-            }
-    }
-
     private func edgeDragChanged(_ dx: CGFloat) {
         guard !motion.dismissing, motion.drag != .pull else { return }
         motion.drag = .edge
@@ -1351,49 +1390,13 @@ private struct MediaStage: View {
         let width = max(motion.size.width, 1)
         if velocity > 500 || (dx > width * 0.3 && velocity > -300) {
             if current.kind == .video && orientation.isLandscape {
-                settle()
+                motion.settle()
                 orientation.exitLandscapeToPortrait()
             } else {
-                exit(towards: .trailing, velocity: velocity)
+                motion.exit(towards: .trailing, velocity: velocity, close: close)
             }
         } else {
-            settle()
-        }
-    }
-
-    private func settle() {
-        withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
-            motion.offset = .zero
-        } completion: {
-            if !motion.dismissing, motion.offset == .zero { motion.drag = .none }
-        }
-    }
-
-    /// Carries the stage off screen in the direction it was moving, then removes the cover without
-    /// the system slide-down, so a back swipe ends where the finger was heading.
-    private func exit(towards edge: Edge, velocity: CGFloat = 0) {
-        guard !motion.dismissing else { return }
-        motion.dismissing = true
-        orientation.restoreDefault()
-        let size = motion.size
-        var target = motion.offset
-        let remaining: CGFloat
-        if edge == .bottom {
-            motion.drag = .pull
-            target.height = size.height
-            remaining = size.height - motion.offset.height
-        } else {
-            motion.drag = .edge
-            target = CGSize(width: size.width, height: 0)
-            remaining = size.width - motion.offset.width
-        }
-        let duration = min(0.28, max(0.14, Double(max(0, remaining) / max(velocity, 1200))))
-        withAnimation(.easeOut(duration: duration)) {
-            motion.offset = target
-        } completion: {
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
-            withTransaction(transaction) { close() }
+            motion.settle()
         }
     }
 
@@ -1402,7 +1405,7 @@ private struct MediaStage: View {
             orientation.restoreDefault()
             close()
         } else {
-            exit(towards: .trailing)
+            motion.exit(towards: .trailing, close: close)
         }
     }
 }

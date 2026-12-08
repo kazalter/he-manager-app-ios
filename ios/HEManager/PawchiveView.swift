@@ -1014,8 +1014,9 @@ struct PawchiveCreatorView: View {
             tag: appliedTag,
             mediaFilter: mediaFilter,
             initialPosts: posts,
-            initialNextCursor: postPageCursors[currentPostPage + 1],
-            initialHasMore: postPageCursors[currentPostPage + 1] != nil
+            initialPage: currentPostPage,
+            cursors: postPageCursors,
+            lastPage: lastPostPage
         )
     }
 
@@ -1158,12 +1159,32 @@ struct PawchiveCreatorView: View {
                                 .frame(maxWidth: .infinity)
                         }
                     }
+                    postPagination
                 }
             }
             .padding()
         }
         .onChange(of: currentPostPage) { _, _ in
             scrollProxy.scrollTo("pawchive-posts-top", anchor: .top)
+        }
+    }
+
+    @ViewBuilder
+    private var postPagination: some View {
+        if availablePostPages > 1 {
+            if loading && !posts.isEmpty {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text("正在读取第 \(requestedPostPage) 页…").font(.footnote)
+                    Button("取消") { pageNavigationTask?.cancel() }
+                        .frame(minHeight: 44)
+                }
+                .frame(maxWidth: .infinity)
+            } else {
+                PaginationBar(currentPage: currentPostPage, totalPages: availablePostPages,
+                              totalIsKnown: lastPostPage != nil, allowsUnlistedPages: true,
+                              busy: loading, onSelectPage: navigateToPostPage)
+            }
         }
     }
 
@@ -1187,54 +1208,33 @@ struct PawchiveCreatorView: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if availablePostPages > 1 || selecting {
-                VStack(spacing: 0) {
-                    if availablePostPages > 1 {
-                        Divider()
-                        if loading && !posts.isEmpty {
-                            HStack(spacing: 10) {
-                                ProgressView()
-                                Text("正在读取第 \(requestedPostPage) 页…").font(.footnote)
-                                Button("取消") { pageNavigationTask?.cancel() }
-                                    .frame(minHeight: 44)
-                            }
-                            .padding(.top, 6)
-                        } else {
-                            PaginationBar(currentPage: currentPostPage, totalPages: availablePostPages,
-                                          totalIsKnown: lastPostPage != nil, allowsUnlistedPages: true,
-                                          busy: loading, onSelectPage: navigateToPostPage)
-                        }
+            if selecting {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("已选 \(selectedPosts.count) / \(Self.maxSelections) 篇帖子")
+                            .font(.subheadline.weight(.semibold))
+                        Text("将在提交前先预览可下载附件数量")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
-                    if selecting {
-                        HStack(spacing: 12) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("已选 \(selectedPosts.count) / \(Self.maxSelections) 篇帖子")
-                                    .font(.subheadline.weight(.semibold))
-                                Text("将在提交前先预览可下载附件数量")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Button("预览下载") {
-                                let selections = selectedPosts.map {
-                                    PawchiveDownloadSelection(
-                                        service: $0.service,
-                                        creatorId: $0.creatorId,
-                                        postId: $0.postId,
-                                        attachmentKeys: nil
-                                    )
-                                }
-                                previewSelections = selections
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(selectedPosts.isEmpty)
-                            .accessibilityIdentifier("pawchive-preview-download")
+                    Spacer()
+                    Button("预览下载") {
+                        let selections = selectedPosts.map {
+                            PawchiveDownloadSelection(
+                                service: $0.service,
+                                creatorId: $0.creatorId,
+                                postId: $0.postId,
+                                attachmentKeys: nil
+                            )
                         }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
+                        previewSelections = selections
                     }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(selectedPosts.isEmpty)
+                    .accessibilityIdentifier("pawchive-preview-download")
                 }
-                .padding(.bottom, selecting ? 0 : 8)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
                 .background(.regularMaterial)
             }
         }
@@ -1583,8 +1583,16 @@ struct PawchivePostFeedContext: Hashable {
     let tag: String
     let mediaFilter: PawchiveMediaFilter
     let initialPosts: [PawchivePost]
-    let initialNextCursor: String?
-    let initialHasMore: Bool
+    let initialPage: Int
+    let cursors: [Int: String]
+    let lastPage: Int?
+}
+
+private struct PawchiveMediaLaunch: Identifiable {
+    let post: PawchivePost
+    let attachment: PawchiveAttachment
+
+    var id: String { "\(post.id):\(attachment.id)" }
 }
 
 struct PawchivePostDetailView: View {
@@ -1599,8 +1607,8 @@ struct PawchivePostDetailView: View {
     @State private var loading = false
     @State private var error: String?
     @State private var selectedAttachmentKeys: Set<String> = []
-    @State private var imagePreviewAttachment: PawchiveAttachment?
-    @State private var videoPreviewAttachment: PawchiveAttachment?
+    @State private var mediaPreview: PawchiveMediaLaunch?
+    @State private var resumedFeed: PawchivePostFeedContext?
     @State private var previewSelections: [PawchiveDownloadSelection]?
     @State private var pendingJobID: String?
     @State private var submittedJobID: String?
@@ -1627,13 +1635,16 @@ struct PawchivePostDetailView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: HETheme.Space.stack) {
-                    postInfo
+                    postInfo.id("pawchive-detail-top")
                     attachmentSection
                 }
                 .padding()
             }
             .onChange(of: attachmentPage) { _, _ in
                 proxy.scrollTo("pawchive-attachments-top", anchor: .top)
+            }
+            .onChange(of: activePost.id) { _, _ in
+                proxy.scrollTo("pawchive-detail-top", anchor: .top)
             }
         }
         .background(HETheme.page)
@@ -1648,10 +1659,6 @@ struct PawchivePostDetailView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
                 Divider()
-                if attachmentPageCount > 1 {
-                    PaginationBar(currentPage: min(attachmentPage, attachmentPageCount), totalPages: attachmentPageCount,
-                                  busy: false) { attachmentPage = $0 }
-                }
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 2) {
                         if !selectedAttachmentKeys.isEmpty {
@@ -1688,30 +1695,30 @@ struct PawchivePostDetailView: View {
             }
             .background(.regularMaterial)
         }
-        .fullScreenCover(item: $imagePreviewAttachment) { attachment in
-            PawchiveImageReaderView(
-                initialPost: activePost,
-                initialAttachment: attachment,
-                feedContext: feedContext,
-                capabilities: store.capabilities
-            ) { jobID in
-                pendingJobID = jobID
+        .fullScreenCover(item: $mediaPreview, onDismiss: {
+            if let jobID = pendingJobID {
+                pendingJobID = nil
+                submittedJobID = jobID
             }
-            .onDisappear {
-                if let jobID = pendingJobID {
-                    pendingJobID = nil
-                    submittedJobID = jobID
+        }) { launch in
+            PawchiveMediaReaderView(
+                initialPost: launch.post,
+                initialAttachment: launch.attachment,
+                feedContext: resumedFeed ?? feedContext,
+                capabilities: store.capabilities,
+                onSubmittedJob: { pendingJobID = $0 },
+                onClose: { currentPost, context in
+                    if currentPost.id != activePost.id {
+                        detail = currentPost
+                        error = nil
+                        attachmentPage = 1
+                        selectedAttachmentKeys.removeAll()
+                    }
+                    resumedFeed = context
+                    mediaPreview = nil
                 }
-            }
-        }
-        .fullScreenCover(item: $videoPreviewAttachment) { attachment in
-            if let ref = attachment.streamRef {
-                PawchiveVideoView(
-                    url: shelf.api.pawchiveMediaPlaybackURL(ref: ref),
-                    title: attachment.filename.isEmpty ? activePost.displayTitle : attachment.filename,
-                    artist: activePost.creatorName
-                )
-            }
+            )
+            .presentationBackground(.clear)
         }
         .sheet(isPresented: Binding(
             get: { previewSelections != nil },
@@ -1735,7 +1742,7 @@ struct PawchivePostDetailView: View {
             PawchiveDownloadJobDetailView(jobID: jobID)
         }
         .task(id: post.id) {
-            await loadDetail()
+            if detail == nil { await loadDetail() }
         }
         .refreshable {
             await loadDetail()
@@ -1792,7 +1799,7 @@ struct PawchivePostDetailView: View {
             if !playableAttachments.isEmpty {
                 HStack(spacing: 16) {
                     if let firstImage = playableImageAttachments.first {
-                        Button("沉浸看图") { imagePreviewAttachment = firstImage }
+                        Button("沉浸看图") { openPreview(for: firstImage) }
                             .accessibilityIdentifier("pawchive-open-image-reader")
                     }
                     Button(selectedAttachmentKeys.count == playableAttachments.count ? "取消全选" : "全选可下载") {
@@ -1819,6 +1826,10 @@ struct PawchivePostDetailView: View {
                 )
             } else {
                 attachmentCollection
+                if attachmentPageCount > 1 {
+                    PaginationBar(currentPage: min(attachmentPage, attachmentPageCount), totalPages: attachmentPageCount,
+                                  busy: false) { attachmentPage = $0 }
+                }
             }
         }
     }
@@ -1933,29 +1944,26 @@ struct PawchivePostDetailView: View {
     }
 
     private func openPreview(for attachment: PawchiveAttachment) {
-        guard attachment.isPlayable else { return }
-        if attachment.isImage {
-            imagePreviewAttachment = attachment
-        } else if attachment.isVideo {
-            videoPreviewAttachment = attachment
-        }
+        guard attachment.isPlayable, attachment.isImage || attachment.isVideo else { return }
+        mediaPreview = PawchiveMediaLaunch(post: activePost, attachment: attachment)
     }
 
     @MainActor
     private func loadDetail() async {
+        let target = activePost
         loading = true
         error = nil
         defer { loading = false }
         do {
             let loaded = try await shelf.api.pawchivePostDetail(
-                service: post.service,
-                creatorId: post.creatorId,
-                postId: post.postId
+                service: target.service,
+                creatorId: target.creatorId,
+                postId: target.postId
             )
             try Task.checkCancellation()
-            detail = loaded
+            if activePost.id == target.id { detail = loaded }
         } catch {
-            if !Task.isCancelled {
+            if !Task.isCancelled, activePost.id == target.id {
                 self.error = error.localizedDescription
             }
         }
@@ -2358,185 +2366,199 @@ private struct PawchiveMediaThumbnail: View {
     }
 }
 
-private struct PawchiveImageSlide: Identifiable, Hashable {
+private struct PawchiveMediaSlide: Identifiable {
     let post: PawchivePost
     let attachment: PawchiveAttachment
-    let imageIndexInPost: Int
-    let postImageCount: Int
+    let indexInPost: Int
+    let postMediaCount: Int
 
-    var id: String { "\(post.id):\(attachment.attachmentKey)" }
+    var id: String { "\(post.id):\(attachment.id)" }
     var mediaRef: String? { attachment.streamRef ?? attachment.previewRef }
+    var position: String { "\(indexInPost + 1) / \(postMediaCount)" }
 }
 
 @MainActor
-private final class PawchiveImageFeedSession: ObservableObject {
-    @Published var slides: [PawchiveImageSlide]
-    @Published var currentIndex: Int
-    @Published var loadingNextPost = false
-    @Published private(set) var hasMorePosts: Bool
-    @Published private(set) var nextPostCandidateTitle: String?
+private final class PawchiveMediaFeedSession: ObservableObject {
+    enum Direction: Int {
+        case previous = -1
+        case next = 1
+    }
 
-    private var posts: [PawchivePost]
-    private var scannedUpToPostIndex: Int
-    private var loadedPostKeys: Set<String>
-    private var detailCache: [String: PawchivePost] = [:]
-    private var nextCursor: String?
-    private var feedHasMore: Bool
-    private let feedContext: PawchivePostFeedContext?
+    private struct Boundary {
+        var page: Int
+        var posts: [PawchivePost]
+        var exhausted = false
+    }
+
+    @Published private(set) var slides: [PawchiveMediaSlide]
+    @Published private(set) var imageSlides: [PawchiveMediaSlide]
+    @Published var currentID: String
+    @Published private(set) var loading: Direction?
+    @Published private(set) var failedDirection: Direction?
+
+    private let context: PawchivePostFeedContext?
+    private var pages: [Int: [PawchivePost]]
+    private var cursors: [Int: String]
+    private var lastPage: Int?
+    private var boundaries: [Direction: Boundary]
+    private var examined: Set<String>
 
     init(initialPost: PawchivePost, initialAttachment: PawchiveAttachment, feedContext: PawchivePostFeedContext?) {
-        let initialSlides = Self.makeSlides(for: initialPost)
-        let startIdx = initialSlides.firstIndex(where: { $0.attachment.attachmentKey == initialAttachment.attachmentKey }) ?? 0
-        self.slides = initialSlides
-        self.currentIndex = startIdx
-        self.loadedPostKeys = [initialPost.id]
-        self.detailCache[initialPost.id] = initialPost
-        self.feedContext = feedContext
-        self.hasMorePosts = false
-
-        if let feedContext {
-            var basePosts = feedContext.initialPosts
-            if !basePosts.contains(where: { $0.id == initialPost.id }) {
-                basePosts.insert(initialPost, at: 0)
-            }
-            self.posts = basePosts
-            self.scannedUpToPostIndex = basePosts.firstIndex(where: { $0.id == initialPost.id }) ?? 0
-            self.nextCursor = feedContext.initialNextCursor
-            self.feedHasMore = feedContext.initialHasMore
+        let page = feedContext?.initialPage ?? 1
+        var posts = feedContext?.initialPosts ?? []
+        let postIndex: Int
+        if let found = posts.firstIndex(where: { $0.id == initialPost.id }) {
+            postIndex = found
         } else {
-            self.posts = [initialPost]
-            self.scannedUpToPostIndex = 0
-            self.nextCursor = nil
-            self.feedHasMore = false
+            postIndex = 0
+            posts.insert(initialPost, at: 0)
         }
-        refreshUpcomingMetadata()
+
+        let items = Self.makeSlides(for: initialPost, filter: feedContext?.mediaFilter ?? .all, opening: initialAttachment)
+        slides = items
+        imageSlides = items.filter { $0.attachment.isImage }
+        currentID = "\(initialPost.id):\(initialAttachment.id)"
+        context = feedContext
+        pages = [page: posts]
+        cursors = feedContext?.cursors ?? [1: ""]
+        lastPage = feedContext?.lastPage
+        boundaries = [
+            .previous: Boundary(page: page, posts: Array(posts.prefix(postIndex).reversed())),
+            .next: Boundary(page: page, posts: Array(posts.dropFirst(postIndex + 1)))
+        ]
+        examined = [initialPost.id]
     }
 
-    var currentSlide: PawchiveImageSlide? {
-        guard slides.indices.contains(currentIndex) else { return nil }
-        return slides[currentIndex]
+    var currentSlide: PawchiveMediaSlide? { slides.first { $0.id == currentID } }
+
+    func canLoad(_ direction: Direction) -> Bool {
+        guard let boundary = boundaries[direction], !boundary.exhausted else { return false }
+        if !boundary.posts.isEmpty { return true }
+        guard context != nil else { return false }
+        switch direction {
+        case .previous: return boundary.page > 1
+        case .next: return lastPage.map { boundary.page < $0 } ?? (cursors[boundary.page + 1] != nil)
+        }
     }
 
-    @discardableResult
-    func loadNextImagePost(api: API) async -> PawchivePost? {
-        guard !loadingNextPost, hasMorePosts else { return nil }
-        loadingNextPost = true
+    var nextImagePostTitle: String? {
+        boundaries[.next]?.posts.first { $0.imageCount != 0 && !$0.hasNoSupportedMedia }?.displayTitle
+    }
+
+    var canLoadMoreImages: Bool { context?.mediaFilter != .video && canLoad(.next) }
+
+    func context(for post: PawchivePost) -> PawchivePostFeedContext? {
+        guard let context, let page = pages.keys.sorted().first(where: { page in
+            pages[page]?.contains { $0.id == post.id } == true
+        }), let posts = pages[page] else { return context }
+        return PawchivePostFeedContext(
+            creator: context.creator, query: context.query, tag: context.tag, mediaFilter: context.mediaFilter,
+            initialPosts: posts, initialPage: page, cursors: cursors, lastPage: lastPage
+        )
+    }
+
+    func load(_ direction: Direction, imagesOnly: Bool, api: API) async {
+        guard loading == nil, canLoad(direction), var boundary = boundaries[direction], !Task.isCancelled else { return }
+        loading = direction
+        failedDirection = nil
         defer {
-            loadingNextPost = false
-            refreshUpcomingMetadata()
+            boundaries[direction] = boundary
+            loading = nil
         }
 
-        var cursorIndex = scannedUpToPostIndex + 1
-        while true {
-            if cursorIndex >= posts.count {
-                guard await fetchMoreCreatorPosts(api: api) else {
-                    break
-                }
-            }
-            while cursorIndex < posts.count {
-                let candidate = posts[cursorIndex]
-                if loadedPostKeys.contains(candidate.id) {
-                    scannedUpToPostIndex = cursorIndex
-                    cursorIndex += 1
-                    continue
-                }
-                if let knownCount = candidate.imageCount, knownCount == 0 {
-                    scannedUpToPostIndex = cursorIndex
-                    cursorIndex += 1
-                    continue
-                }
-
-                let detailed: PawchivePost
-                if let existing = candidate.attachments, !existing.isEmpty {
-                    detailed = candidate
-                } else if let cached = detailCache[candidate.id] {
-                    detailed = cached
-                } else {
-                    do {
-                        let fetched = try await api.pawchivePostDetail(
-                            service: candidate.service,
-                            creatorId: candidate.creatorId,
-                            postId: candidate.postId
-                        )
-                        try Task.checkCancellation()
-                        detailCache[candidate.id] = fetched
-                        detailed = fetched
-                    } catch {
-                        return nil
-                    }
-                }
-
-                scannedUpToPostIndex = cursorIndex
-                cursorIndex += 1
-
-                let newSlides = Self.makeSlides(for: detailed)
-                guard !newSlides.isEmpty else { continue }
-
-                loadedPostKeys.insert(detailed.id)
-                slides.append(contentsOf: newSlides)
-                return detailed
-            }
-        }
-        return nil
-    }
-
-    private func fetchMoreCreatorPosts(api: API) async -> Bool {
-        guard let feedContext, feedHasMore, let cursor = nextCursor, !cursor.isEmpty else {
-            feedHasMore = false
-            return false
-        }
         do {
-            let page = try await api.pawchivePosts(
-                query: feedContext.query,
-                service: feedContext.creator.service,
-                creatorId: feedContext.creator.creatorId,
-                tag: feedContext.tag,
-                mediaType: feedContext.mediaFilter,
-                cursor: cursor
-            )
-            try Task.checkCancellation()
-            var existingIDs = Set(posts.map(\.id))
-            let added = page.items.filter { existingIDs.insert($0.id).inserted }
-            posts.append(contentsOf: added)
-            nextCursor = page.nextCursor
-            feedHasMore = page.hasMore && !(page.nextCursor?.isEmpty ?? true)
-            return !added.isEmpty
-        } catch {
-            return false
-        }
-    }
-
-    private func refreshUpcomingMetadata() {
-        if scannedUpToPostIndex + 1 < posts.count {
-            for idx in (scannedUpToPostIndex + 1)..<posts.count {
-                let candidate = posts[idx]
-                if loadedPostKeys.contains(candidate.id) { continue }
-                if let knownCount = candidate.imageCount, knownCount == 0 { continue }
-                if let attachments = candidate.attachments,
-                   !attachments.isEmpty,
-                   !attachments.contains(where: { $0.isPlayable && $0.isImage && ($0.streamRef ?? $0.previewRef) != nil }) {
+            while !Task.isCancelled {
+                if boundary.posts.isEmpty {
+                    let target = boundary.page + direction.rawValue
+                    guard target >= 1, let posts = try await loadPage(target, api: api) else {
+                        boundary.exhausted = true
+                        return
+                    }
+                    try Task.checkCancellation()
+                    boundary.page = target
+                    boundary.posts = direction == .next ? posts : Array(posts.reversed())
                     continue
                 }
-                nextPostCandidateTitle = candidate.displayTitle
-                hasMorePosts = true
-                return
+
+                let candidate = boundary.posts[0]
+                if examined.contains(candidate.id) || candidate.hasNoSupportedMedia ||
+                    (context?.mediaFilter == .image && candidate.imageCount == 0) ||
+                    (context?.mediaFilter == .video && candidate.videoCount == 0) {
+                    boundary.posts.removeFirst()
+                    continue
+                }
+                let post: PawchivePost
+                if candidate.attachments?.isEmpty == false {
+                    post = candidate
+                } else {
+                    post = try await api.pawchivePostDetail(
+                        service: candidate.service, creatorId: candidate.creatorId, postId: candidate.postId
+                    )
+                    try Task.checkCancellation()
+                }
+                boundary.posts.removeFirst()
+                examined.insert(post.id)
+                let items = Self.makeSlides(for: post, filter: context?.mediaFilter ?? .all)
+                guard !items.isEmpty else { continue }
+                if direction == .next {
+                    slides.append(contentsOf: items)
+                } else {
+                    slides.insert(contentsOf: items, at: 0)
+                }
+                let images = items.filter { $0.attachment.isImage }
+                if !images.isEmpty {
+                    if direction == .next { imageSlides.append(contentsOf: images) }
+                    else { imageSlides.insert(contentsOf: images, at: 0) }
+                }
+                if !imagesOnly || !images.isEmpty { return }
             }
+        } catch {
+            if !Task.isCancelled { failedDirection = direction }
         }
-        nextPostCandidateTitle = nil
-        hasMorePosts = feedContext != nil && feedHasMore && !(nextCursor?.isEmpty ?? true)
     }
 
-    private static func makeSlides(for post: PawchivePost) -> [PawchiveImageSlide] {
-        let images = (post.attachments ?? []).filter {
-            $0.isPlayable && $0.isImage && ($0.streamRef ?? $0.previewRef) != nil
+    private func loadPage(_ target: Int, api: API, retryExpiredCursor: Bool = true) async throws -> [PawchivePost]? {
+        if let cached = pages[target] { return cached }
+        guard let context, target <= (lastPage ?? target) else { return nil }
+        let start = cursors.keys.filter { $0 <= target }.max() ?? 1
+        var cursor = cursors[start] ?? ""
+        do {
+            for number in start...target {
+                let page = try await api.pawchivePosts(
+                    query: context.query, service: context.creator.service, creatorId: context.creator.creatorId,
+                    tag: context.tag, mediaType: context.mediaFilter, cursor: cursor
+                )
+                try Task.checkCancellation()
+                pages[number] = page.items
+                if page.hasMore, let next = page.nextCursor, !next.isEmpty, next != cursor {
+                    cursors[number + 1] = next
+                    cursor = next
+                } else {
+                    lastPage = number
+                    cursors = cursors.filter { $0.key <= number }
+                    return number == target ? page.items : nil
+                }
+            }
+            return pages[target]
+        } catch let error as PawchiveAPIError where error.code == "INVALID_CURSOR" && retryExpiredCursor {
+            cursors = [1: ""]
+            lastPage = nil
+            return try await loadPage(target, api: api, retryExpiredCursor: false)
         }
-        return images.enumerated().map { idx, attachment in
-            PawchiveImageSlide(
-                post: post,
-                attachment: attachment,
-                imageIndexInPost: idx,
-                postImageCount: images.count
-            )
+    }
+
+    private static func makeSlides(for post: PawchivePost, filter: PawchiveMediaFilter,
+                                   opening: PawchiveAttachment? = nil) -> [PawchiveMediaSlide] {
+        var attachments = (post.attachments ?? []).filter { attachment in
+            attachment.isPlayable && (attachment.isImage || attachment.isVideo) &&
+                (attachment.id == opening?.id || filter == .all || filter.rawValue == attachment.mediaType)
+        }
+        if let opening, !attachments.contains(where: { $0.id == opening.id }) {
+            let index = attachments.firstIndex { $0.originalIndex > opening.originalIndex } ?? attachments.endIndex
+            attachments.insert(opening, at: index)
+        }
+        return attachments.enumerated().map { index, attachment in
+            PawchiveMediaSlide(post: post, attachment: attachment, indexInPost: index, postMediaCount: attachments.count)
         }
     }
 }
@@ -2599,25 +2621,34 @@ private final class PawchiveSlideImageCache: ObservableObject {
     }
 }
 
-private struct PawchiveImageReaderView: View {
-    let capabilities: PawchiveCapabilities?
-    let onSubmittedJob: (String) -> Void
+private struct PawchiveMediaReaderView: View {
+    private let capabilities: PawchiveCapabilities?
+    private let onSubmittedJob: (String) -> Void
+    private let onClose: (PawchivePost, PawchivePostFeedContext?) -> Void
+    private let startedWithVideo: Bool
 
     @EnvironmentObject private var shelf: Shelf
-    @Environment(\.dismiss) private var dismiss
-    @AppStorage("pawchiveImageReadAsStrip") private var readAsStrip = false
-    @StateObject private var session: PawchiveImageFeedSession
+    @AppStorage("pawchiveImageReadAsStrip") private var prefersStrip = false
+    @ObservedObject private var orientation = OrientationLock.shared
+    @StateObject private var session: PawchiveMediaFeedSession
     @StateObject private var slideCache = PawchiveSlideImageCache()
+    @StateObject private var motion = StageMotion()
 
-    @State private var chromeVisible = false
+    @State private var stripOverride: Bool?
+    @State private var imageChromeVisible = false
+    @State private var videoChromeVisible = false
+    @State private var videoLocked = false
     @State private var safeInsets = WindowSafeAreaObserver.currentInsets()
-    @State private var jump: Int
+    @State private var jump = 0
     @State private var jumpRevision = 0
     @State private var scrubbingIndex: Double?
     @State private var showingIndexInput = false
     @State private var indexInputText = ""
     @State private var downloadTargetPost: PawchivePost?
-    @State private var lastObservedPostID: String
+    @State private var stripTask: Task<Void, Never>?
+    @State private var advanceTask: Task<Void, Never>?
+    @State private var waitingForNeighborLoad = false
+    @State private var neighborLoadRevision = 0
     @State private var toastText: String?
     @State private var toastTask: Task<Void, Never>?
 
@@ -2626,238 +2657,347 @@ private struct PawchiveImageReaderView: View {
         initialAttachment: PawchiveAttachment,
         feedContext: PawchivePostFeedContext?,
         capabilities: PawchiveCapabilities?,
-        onSubmittedJob: @escaping (String) -> Void
+        onSubmittedJob: @escaping (String) -> Void,
+        onClose: @escaping (PawchivePost, PawchivePostFeedContext?) -> Void
     ) {
-        let initialSession = PawchiveImageFeedSession(
-            initialPost: initialPost,
-            initialAttachment: initialAttachment,
-            feedContext: feedContext
-        )
-        _session = StateObject(wrappedValue: initialSession)
-        _jump = State(initialValue: initialSession.currentIndex)
-        _lastObservedPostID = State(initialValue: initialPost.id)
+        _session = StateObject(wrappedValue: PawchiveMediaFeedSession(
+            initialPost: initialPost, initialAttachment: initialAttachment, feedContext: feedContext
+        ))
+        startedWithVideo = initialAttachment.isVideo
         self.capabilities = capabilities
         self.onSubmittedJob = onSubmittedJob
+        self.onClose = onClose
     }
+
+    private var isStrip: Bool { stripOverride ?? (!startedWithVideo && prefersStrip) }
+    private var currentIsVideo: Bool { session.currentSlide?.attachment.isVideo == true }
+    private var chromeVisible: Bool { currentIsVideo ? videoChromeVisible : imageChromeVisible }
+    private var canPullDown: Bool { currentIsVideo && !videoLocked && !orientation.isLandscape }
+    private var displayedSlides: [PawchiveMediaSlide] { isStrip ? session.imageSlides : session.slides }
+    private var currentIndex: Int { displayedSlides.firstIndex { $0.id == session.currentID } ?? 0 }
 
     private var pillText: String? {
         guard let slide = session.currentSlide else { return nil }
-        return "\(slide.imageIndexInPost + 1) / \(slide.postImageCount) · \(slide.post.displayTitle)"
+        if isStrip {
+            let images = session.imageSlides.filter { $0.post.id == slide.post.id }
+            let index = images.firstIndex { $0.id == slide.id } ?? 0
+            return "\(index + 1) / \(images.count) · \(slide.post.displayTitle)"
+        }
+        return "\(slide.position) · \(slide.post.displayTitle)"
     }
 
     var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-
-            if readAsStrip {
-                ComicStrip(
-                    source: .pawchive(refs: session.slides.compactMap(\.mediaRef)),
-                    api: shelf.api,
-                    dimensions: Array(repeating: nil, count: session.slides.count),
-                    initial: session.currentIndex,
-                    jump: jump,
-                    jumpRevision: jumpRevision,
-                    itemSpacing: 4,
-                    hasMoreBottom: session.hasMorePosts,
-                    isLoadingBottom: session.loadingNextPost,
-                    bottomPullPrompt: session.nextPostCandidateTitle.map { "继续上拉加载下一帖：\($0)" } ?? "继续上拉加载下一帖",
-                    bottomPullReadyPrompt: session.nextPostCandidateTitle.map { "松手加载下一帖：\($0)" } ?? "松手加载下一帖",
-                    bottomLoadingPrompt: "正在加载下一帖图片…",
-                    bottomExhaustedPrompt: session.slides.isEmpty ? nil : "已看完所有含图帖子",
-                    onPage: { current in
-                        if session.slides.indices.contains(current), session.currentIndex != current {
-                            session.currentIndex = current
-                        }
-                    },
-                    onTapChrome: toggleChrome,
-                    onPullBottomTrigger: {
-                        Task { await session.loadNextImagePost(api: shelf.api) }
-                    },
-                    onSwipeBack: { dismiss() }
-                )
-                .ignoresSafeArea()
-            } else if !session.slides.isEmpty {
-                HorizontalPager(ids: session.slides.map(\.id), index: $session.currentIndex, accessibilityID: "pawchiveImagePager") { idx in
-                    let slide = session.slides[idx]
-                    PawchiveSlidePage(
-                        slide: slide,
-                        isCurrent: idx == session.currentIndex,
-                        api: shelf.api,
-                        cache: slideCache,
-                        toggleChrome: toggleChrome
+        GeometryReader { screen in
+            ZStack {
+                StageBackdrop(motion: motion)
+                readerContent
+                    .overlay(alignment: .top) { topOverlay }
+                    .overlay(alignment: .bottom) { imagePageBar }
+                    .frame(width: screen.size.width, height: screen.size.height)
+                    .modifier(StageMotionEffect(motion: motion))
+                    .simultaneousGesture(
+                        motion.pullDownGesture(canDismiss: { canPullDown }, close: finish),
+                        including: canPullDown ? .all : .subviews
                     )
-                }
-                .ignoresSafeArea()
             }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(WindowSafeAreaObserver { safeInsets = $0 })
-        .overlay(alignment: .top) {
-            VStack(spacing: 10) {
-                if chromeVisible {
-                    ReaderTopBar(
-                        pillText: pillText,
-                        safeInsets: safeInsets,
-                        onClose: { dismiss() }
-                    ) {
-                        HStack(spacing: 8) {
-                            if let activePost = session.currentSlide?.post {
-                                Button {
-                                    downloadTargetPost = activePost
-                                } label: {
-                                    Image(systemName: "arrow.down.circle")
-                                        .font(.system(size: 16, weight: .semibold))
-                                        .foregroundStyle(.white)
-                                        .frame(width: 40, height: 40)
-                                        .background(ReaderChromeStyle.frostedCircle)
-                                        .contentShape(Circle())
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("下载当前帖子")
-                                .accessibilityIdentifier("pawchive-reader-download-post")
-                            }
-                            ImageReadingModeMenu(readAsStrip: $readAsStrip)
-                        }
-                    }
-                    .transition(.opacity)
-                }
-                if let toastText {
-                    Text(toastText)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 7)
-                        .background(ReaderChromeStyle.frostedCapsule)
-                        .padding(.top, chromeVisible ? 0 : safeInsets.top + 10)
-                        .transition(.opacity)
-                }
-            }
-        }
-        .overlay(alignment: .bottom) {
-            if chromeVisible, session.slides.count > 1 {
-                ReaderPageBar(
-                    currentPage: min(session.currentIndex, session.slides.count - 1),
-                    count: session.slides.count,
-                    rightToLeft: false,
-                    safeInsets: safeInsets,
-                    scrubbingPage: $scrubbingIndex,
-                    onStep: { go(session.currentIndex + $0, animated: true) },
-                    onJump: { go($0, animated: false) },
-                    onRequestInput: { activeIndex in
-                        indexInputText = "\(activeIndex + 1)"
-                        showingIndexInput = true
-                    }
-                )
-                .transition(.opacity)
+            .frame(width: screen.size.width, height: screen.size.height)
+            .background(WindowSafeAreaObserver { safeInsets = $0 })
+            .onChange(of: screen.size, initial: true) { _, size in
+                motion.size = size
+                safeInsets = WindowSafeAreaObserver.currentInsets()
             }
         }
         .ignoresSafeArea()
         .statusBarHidden(!chromeVisible)
         .persistentSystemOverlays(chromeVisible ? .automatic : .hidden)
         .environment(\.colorScheme, .dark)
+        .onAppear {
+            if startedWithVideo { orientation.enterVideoPortrait() }
+            withAnimation(.easeOut(duration: 0.22)) { motion.presence = 1 }
+        }
+        .onChange(of: videoLocked) { _, locked in
+            if locked, motion.drag == .pull, !motion.dismissing { motion.settle() }
+        }
+        .onChange(of: session.currentID) { oldID, _ in
+            videoLocked = false
+            if !motion.dismissing {
+                motion.offset = .zero
+                motion.drag = .none
+            }
+            let old = session.slides.first { $0.id == oldID }
+            if let current = session.currentSlide, current.post.id != old?.post.id {
+                showPostToast("已切换：\(current.post.displayTitle)")
+            }
+        }
+        .onChange(of: session.loading) { _, loading in
+            if loading == nil, waitingForNeighborLoad {
+                waitingForNeighborLoad = false
+                neighborLoadRevision += 1
+            }
+        }
+        .task(id: "\(session.currentID)/\(isStrip)/\(neighborLoadRevision)") {
+            guard !isStrip else { return }
+            if session.loading != nil {
+                waitingForNeighborLoad = true
+                return
+            }
+            if currentIndex >= session.slides.count - 2 {
+                await session.load(.next, imagesOnly: false, api: shelf.api)
+            }
+            if currentIndex <= 1 {
+                await session.load(.previous, imagesOnly: false, api: shelf.api)
+            }
+        }
+        .task(id: "\(session.currentID)/\(session.slides.count)/\(isStrip)") {
+            guard !isStrip, session.slides.indices.contains(currentIndex) else { return }
+            let current = currentIndex
+            let end = min(session.slides.count, current + 3)
+            let keepRefs = session.slides[max(0, current - 1)..<end].filter { $0.attachment.isImage }.compactMap(\.mediaRef)
+            slideCache.cancelLoads(keeping: Set(keepRefs))
+            let ahead = session.slides[(current + 1)..<end].filter { $0.attachment.isImage }.compactMap(\.mediaRef)
+            if !ahead.isEmpty { await slideCache.prefetch(refs: ahead, api: shelf.api) }
+        }
         .sheet(item: $downloadTargetPost) { target in
             PawchiveDownloadPreviewSheet(
-                selections: [
-                    PawchiveDownloadSelection(
-                        service: target.service,
-                        creatorId: target.creatorId,
-                        postId: target.postId,
-                        attachmentKeys: nil
-                    )
-                ],
+                selections: [PawchiveDownloadSelection(service: target.service, creatorId: target.creatorId,
+                                                       postId: target.postId, attachmentKeys: nil)],
                 capabilities: capabilities
             ) { jobID in
                 onSubmittedJob(jobID)
-                dismiss()
+                dismissViewer()
             }
         }
-        .alert("跳转到指定图片", isPresented: $showingIndexInput) {
-            TextField("1–\(session.slides.count)", text: $indexInputText)
+        .alert(isStrip ? "跳转到指定图片" : "跳转到指定媒体", isPresented: $showingIndexInput) {
+            TextField("1–\(displayedSlides.count)", text: $indexInputText)
                 .keyboardType(.numberPad)
             Button("取消", role: .cancel) {}
             Button("跳转") {
-                if let typed = Int(indexInputText.trimmingCharacters(in: .whitespacesAndNewlines)), !session.slides.isEmpty {
-                    go(min(max(0, typed - 1), session.slides.count - 1), animated: false)
+                if let typed = Int(indexInputText.trimmingCharacters(in: .whitespacesAndNewlines)), !displayedSlides.isEmpty {
+                    go(to: min(max(1, typed), displayedSlides.count) - 1, animated: false)
                 }
             }
         } message: {
-            Text("请输入 1 到 \(session.slides.count) 之间的序号。")
-        }
-        .onChange(of: readAsStrip) { _, isStrip in
-            if isStrip {
-                jump = session.currentIndex
-                jumpRevision += 1
-            }
-        }
-        .onChange(of: session.currentIndex) { _, newIdx in
-            guard session.slides.indices.contains(newIdx) else { return }
-            let post = session.slides[newIdx].post
-            if post.id != lastObservedPostID {
-                lastObservedPostID = post.id
-                showPostToast("已切换：\(post.displayTitle)")
-            }
-        }
-        .task(id: "\(session.currentIndex)/\(session.slides.count)/\(readAsStrip)") {
-            guard !readAsStrip else { return }
-            if session.currentIndex >= session.slides.count - 2 && session.hasMorePosts && !session.loadingNextPost {
-                await session.loadNextImagePost(api: shelf.api)
-            }
-            guard session.slides.indices.contains(session.currentIndex) else { return }
-            let end = min(session.slides.count, session.currentIndex + 3)
-            let keepRefs = Set(session.slides[max(0, session.currentIndex - 1)..<end].compactMap(\.mediaRef))
-            slideCache.cancelLoads(keeping: keepRefs)
-            let prefetchRefs = session.slides[(session.currentIndex + 1)..<end].compactMap(\.mediaRef)
-            if !prefetchRefs.isEmpty {
-                await slideCache.prefetch(refs: prefetchRefs, api: shelf.api)
-            }
+            Text("请输入 1 到 \(displayedSlides.count) 之间的序号。")
         }
         .onDisappear {
+            orientation.restoreDefault()
+            stripTask?.cancel()
+            advanceTask?.cancel()
             toastTask?.cancel()
             slideCache.cancelLoads()
         }
     }
 
-    private func toggleChrome() {
-        withAnimation(.easeInOut(duration: 0.2)) {
-            chromeVisible.toggle()
+    @ViewBuilder
+    private var readerContent: some View {
+        if isStrip {
+            let images = session.imageSlides
+            ComicStrip(
+                source: .pawchive(refs: images.compactMap(\.mediaRef)),
+                api: shelf.api,
+                dimensions: Array(repeating: nil, count: images.count),
+                initial: currentIndex,
+                jump: jump,
+                jumpRevision: jumpRevision,
+                itemSpacing: 4,
+                hasMoreBottom: session.canLoadMoreImages,
+                isLoadingBottom: session.loading == .next,
+                bottomPullPrompt: session.nextImagePostTitle.map { "继续上拉加载下一帖：\($0)" } ?? "继续上拉加载下一帖",
+                bottomPullReadyPrompt: session.nextImagePostTitle.map { "松手加载下一帖：\($0)" } ?? "松手加载下一帖",
+                bottomLoadingPrompt: "正在加载下一帖图片…",
+                bottomExhaustedPrompt: "已看完所有含图帖子",
+                onPage: { index in
+                    if images.indices.contains(index), images[index].id != session.currentID {
+                        session.currentID = images[index].id
+                    }
+                },
+                onTapChrome: toggleImageChrome,
+                onPullBottomTrigger: { loadFromReader(.next) },
+                onSwipeBack: dismissViewer
+            )
+            .ignoresSafeArea()
+        } else {
+            let slides = session.slides
+            let index = Binding(
+                get: { slides.firstIndex { $0.id == session.currentID } ?? 0 },
+                set: { if slides.indices.contains($0) { session.currentID = slides[$0].id } }
+            )
+            HorizontalPager(ids: slides.map(\.id), index: index, accessibilityID: "pawchiveMediaPager",
+                            scrollEnabled: !videoLocked) { idx in
+                let slide = slides[idx]
+                if slide.attachment.isVideo, let ref = slide.mediaRef {
+                    videoPage(slide, ref: ref, canAdvance: idx + 1 < slides.count || session.canLoad(.next))
+                } else {
+                    PawchiveSlidePage(slide: slide, isCurrent: slide.id == session.currentID,
+                                     api: shelf.api, cache: slideCache, toggleChrome: toggleImageChrome)
+                }
+            }
+            .ignoresSafeArea()
         }
     }
 
-    private func go(_ target: Int, animated: Bool) {
-        guard session.slides.indices.contains(target), target != session.currentIndex else { return }
-        if readAsStrip {
-            session.currentIndex = target
-            jump = target
+    private func videoPage(_ slide: PawchiveMediaSlide, ref: String, canAdvance: Bool) -> some View {
+        PlayerView(
+            videoURL: shelf.api.pawchiveMediaPlaybackURL(ref: ref),
+            title: slide.attachment.filename.isEmpty ? slide.post.displayTitle : slide.attachment.filename,
+            artist: slide.post.creatorName,
+            isActive: slide.id == session.currentID,
+            positionText: slide.position,
+            safeInsets: safeInsets,
+            onClose: dismissViewer,
+            onChromeChange: { visible in
+                if slide.id == session.currentID { videoChromeVisible = visible }
+            },
+            onLockChange: { locked in
+                if slide.id == session.currentID { videoLocked = locked }
+            },
+            onVideoEnded: canAdvance ? { order in advanceAfterVideo(slide.id, order: order) } : nil
+        )
+        .environmentObject(shelf)
+        .accessibilityIdentifier(slide.id == session.currentID ? "pawchiveActiveVideo" : "pawchiveAdjacentVideo")
+    }
+
+    private var topOverlay: some View {
+        VStack(spacing: 10) {
+            if !currentIsVideo && imageChromeVisible {
+                ReaderTopBar(pillText: pillText, safeInsets: safeInsets, onClose: dismissViewer) {
+                    HStack(spacing: 8) {
+                        if let post = session.currentSlide?.post {
+                            Button { downloadTargetPost = post } label: {
+                                Image(systemName: "arrow.down.circle")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 40, height: 40)
+                                    .background(ReaderChromeStyle.frostedCircle)
+                                    .contentShape(Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("下载当前帖子")
+                            .accessibilityIdentifier("pawchive-reader-download-post")
+                        }
+                        ImageReadingModeMenu(readAsStrip: Binding(get: { isStrip }, set: setStripMode))
+                    }
+                }
+                .transition(.opacity)
+            }
+            if let toastText {
+                Text(toastText)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .background(ReaderChromeStyle.frostedCapsule)
+                    .padding(.top, !currentIsVideo && imageChromeVisible ? 0 : safeInsets.top + (chromeVisible ? 65 : 10))
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
+            }
+            if !videoLocked, let direction = session.failedDirection,
+               direction == .next ? currentIndex >= displayedSlides.count - 2 : currentIndex <= 1 {
+                Button(direction == .next ? "重试加载下一帖" : "重试加载上一帖") {
+                    loadFromReader(direction)
+                }
+                .font(.footnote.weight(.semibold))
+                .padding(.horizontal, 14)
+                .frame(minHeight: 44)
+                .background(ReaderChromeStyle.frostedCapsule)
+                .padding(.top, toastText == nil && (currentIsVideo || !imageChromeVisible) ? safeInsets.top + 60 : 0)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var imagePageBar: some View {
+        if !currentIsVideo, imageChromeVisible, displayedSlides.count > 1 {
+            ReaderPageBar(
+                currentPage: currentIndex,
+                count: displayedSlides.count,
+                rightToLeft: false,
+                safeInsets: safeInsets,
+                scrubbingPage: $scrubbingIndex,
+                onStep: { go(to: currentIndex + $0, animated: true) },
+                onJump: { go(to: $0, animated: false) },
+                onRequestInput: { activeIndex in
+                    indexInputText = "\(activeIndex + 1)"
+                    showingIndexInput = true
+                }
+            )
+            .transition(.opacity)
+        }
+    }
+
+    private func setStripMode(_ enabled: Bool) {
+        stripTask?.cancel()
+        stripOverride = enabled
+        prefersStrip = enabled
+        scrubbingIndex = nil
+    }
+
+    private func toggleImageChrome() {
+        withAnimation(.easeInOut(duration: 0.2)) { imageChromeVisible.toggle() }
+    }
+
+    private func loadFromReader(_ direction: PawchiveMediaFeedSession.Direction) {
+        guard session.loading == nil else { return }
+        stripTask?.cancel()
+        stripTask = Task { await session.load(direction, imagesOnly: isStrip, api: shelf.api) }
+    }
+
+    private func go(to index: Int, animated: Bool) {
+        let slides = displayedSlides
+        guard slides.indices.contains(index), slides[index].id != session.currentID else { return }
+        if isStrip {
+            session.currentID = slides[index].id
+            jump = index
             jumpRevision += 1
         } else if animated {
-            withAnimation(.easeInOut(duration: 0.25)) {
-                session.currentIndex = target
-            }
+            withAnimation(.easeInOut(duration: 0.25)) { session.currentID = slides[index].id }
         } else {
-            session.currentIndex = target
+            session.currentID = slides[index].id
         }
+    }
+
+    private func advanceAfterVideo(_ id: String, order: VideoPlaybackOrder) {
+        guard session.currentID == id, !videoLocked, motion.drag == .none, !motion.dismissing else { return }
+        if order == .shuffle, let index = session.slides.indices.filter({ $0 != currentIndex }).randomElement() {
+            go(to: index, animated: true)
+        } else if order == .sequential {
+            if session.slides.indices.contains(currentIndex + 1) {
+                go(to: currentIndex + 1, animated: true)
+            } else {
+                advanceTask?.cancel()
+                advanceTask = Task {
+                    await session.load(.next, imagesOnly: false, api: shelf.api)
+                    if !Task.isCancelled, session.currentID == id, !motion.dismissing {
+                        go(to: currentIndex + 1, animated: true)
+                    }
+                }
+            }
+        }
+    }
+
+    private func dismissViewer() {
+        motion.exit(towards: .trailing, close: finish)
+    }
+
+    private func finish() {
+        guard let post = session.currentSlide?.post else { return }
+        onClose(post, session.context(for: post))
     }
 
     private func showPostToast(_ text: String) {
         toastTask?.cancel()
-        withAnimation(.easeInOut(duration: 0.2)) {
-            toastText = text
-        }
+        withAnimation(.easeInOut(duration: 0.2)) { toastText = text }
         toastTask = Task {
             try? await Task.sleep(for: .seconds(1.6))
             guard !Task.isCancelled else { return }
-            await MainActor.run {
-                withAnimation(.easeInOut(duration: 0.25)) {
-                    toastText = nil
-                }
-            }
+            withAnimation(.easeInOut(duration: 0.25)) { toastText = nil }
         }
     }
 }
 
 private struct PawchiveSlidePage: View {
-    let slide: PawchiveImageSlide
+    let slide: PawchiveMediaSlide
     let isCurrent: Bool
     let api: API
     @ObservedObject var cache: PawchiveSlideImageCache
@@ -2912,28 +3052,5 @@ private struct PawchiveSlidePage: View {
                 self.error = error.localizedDescription
             }
         }
-    }
-}
-
-private struct PawchiveVideoView: View {
-    let url: URL
-    let title: String
-    let artist: String
-
-    @Environment(\.dismiss) private var dismiss
-    @State private var chromeVisible = false
-    @State private var safeInsets = WindowSafeAreaObserver.currentInsets()
-
-    var body: some View {
-        PlayerView(videoURL: url, title: title, artist: artist, safeInsets: safeInsets,
-                   onClose: { dismiss() }, onChromeChange: { chromeVisible = $0 })
-            .background(Color.black.ignoresSafeArea())
-            .background(WindowSafeAreaObserver { safeInsets = $0 })
-            .ignoresSafeArea()
-            .statusBarHidden(!chromeVisible)
-            .persistentSystemOverlays(chromeVisible ? .automatic : .hidden)
-            .tint(.white)
-            .onAppear { OrientationLock.shared.enterVideoPortrait() }
-            .onDisappear { OrientationLock.shared.restoreDefault() }
     }
 }
