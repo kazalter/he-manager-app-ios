@@ -505,6 +505,11 @@ struct BrowseView: View {
         }
         return hasMore ? currentPage + 1 : max(1, currentPage)
     }
+    private var searchHeaderShape: UnevenRoundedRectangle {
+        UnevenRoundedRectangle(bottomLeadingRadius: HETheme.Radius.card,
+                               bottomTrailingRadius: HETheme.Radius.card,
+                               style: .continuous)
+    }
     private var spotlight: Media? {
         guard !favorites, filter == Filter() else { return nil }
         return history.first ?? items.first
@@ -617,7 +622,10 @@ struct BrowseView: View {
                         .padding(.vertical, 7)
                     Divider().opacity(0.45)
                 }
-                .background(.bar)
+                .clipShape(searchHeaderShape)
+                .background {
+                    searchHeaderShape.fill(.bar).ignoresSafeArea(edges: .top)
+                }
             }.scrollDismissesKeyboard(.interactively)
             .sheet(isPresented: $filterSheet) { FilterSheet(selection: filter) { filter = $0 } }
             .refreshable {
