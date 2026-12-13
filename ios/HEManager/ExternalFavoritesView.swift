@@ -200,7 +200,7 @@ struct ExternalFavoritesView: View {
             }
         }
         .navigationDestination(item: $jobID) { DownloadJobView(jobID: $0) }
-        .navigationDestination(item: $opened) { ExternalWorkDestination(provider: provider, work: $0, source: source) }
+        .navigationDestination(item: $opened) { ExternalFavoriteDetail(provider: provider, work: $0, source: source) }
         .sheet(isPresented: $configuring) {
             ExternalSourceSettings(provider: provider, source: source, onSave: useSource)
         }
@@ -240,7 +240,7 @@ struct ExternalFavoritesView: View {
             .accessibilityAddTraits(selection[item.id] == nil ? [] : .isSelected)
             .accessibilityIdentifier("external-select-\(item.id)")
         } else {
-            Button { opened = item } label: {
+            Button { shelf.openExternalWork(item, details: $opened) } label: {
                 HStack {
                     ExternalWorkRow(work: item)
                     Image(systemName: "chevron.forward").font(.caption).foregroundStyle(.secondary)
@@ -269,7 +269,7 @@ struct ExternalFavoritesView: View {
             .accessibilityAddTraits(selection[item.id] == nil ? [] : .isSelected)
             .accessibilityIdentifier("external-select-\(item.id)")
         } else {
-            Button { opened = item } label: {
+            Button { shelf.openExternalWork(item, details: $opened) } label: {
                 ExternalWorkGridCard(work: item, aspectRatio: aspect)
             }
             .buttonStyle(.plain)
@@ -429,18 +429,17 @@ struct ExternalWorkRow: View {
     }
 }
 
-struct ExternalWorkDestination: View {
-    let provider: FavoriteProvider
-    let work: ExternalWork
-    var source: ExternalSource?
-
-    var body: some View {
-        if let id = work.localMediaId, work.status != "discarded" { MediaDetail(id: id) }
-        else { ExternalFavoriteDetail(provider: provider, work: work, source: source) }
+extension Shelf {
+    func openExternalWork(_ work: ExternalWork, details: Binding<ExternalWork?>) {
+        if let id = work.localMediaId, work.status != "discarded" {
+            openMedia(ViewerLaunch(id: id))
+        } else {
+            details.wrappedValue = work
+        }
     }
 }
 
-private struct ExternalFavoriteDetail: View {
+struct ExternalFavoriteDetail: View {
     let provider: FavoriteProvider
     let work: ExternalWork
     var source: ExternalSource?
@@ -461,7 +460,7 @@ private struct ExternalFavoriteDetail: View {
         List {
             ExternalWorkRow(work: work, imported: mediaID != nil && work.status != "discarded")
             if work.status != "discarded", let mediaID {
-                NavigationLink("打开已入库作品") { MediaDetail(id: mediaID) }
+                Button("打开已入库作品") { shelf.openMedia(ViewerLaunch(id: mediaID)) }
             }
             if let link = URL(string: work.url), ["https", "http"].contains(link.scheme?.lowercased()) {
                 Link(destination: link) { Label("查看原作品", systemImage: "arrow.up.right") }

@@ -30,7 +30,7 @@ struct DiscoverView: View {
                 discoverScrollView(proxy)
             }
             .background(HETheme.page).heMiniAudioInset().navigationTitle("发现")
-            .navigationDestination(item: $opened) { ExternalWorkDestination(provider: selected, work: $0) }
+            .navigationDestination(item: $opened) { ExternalFavoriteDetail(provider: selected, work: $0) }
             .toolbar {
                 if shelf.api.identity?.account.isAdmin == true {
                     NavigationLink { DownloadCenterView() } label: {
@@ -70,7 +70,7 @@ struct DiscoverView: View {
                             revision: downloads.libraryRevision,
                             displayMode: syncedDisplayMode,
                             onPageChanged: { proxy.scrollTo("synced-favorites-top", anchor: .top) }
-                        ) { opened = $0 }.id(selected)
+                        ) { shelf.openExternalWork($0, details: $opened) }.id(selected)
                     }
                 } else {
                     ContentUnavailableView("暂无发现内容", systemImage: "safari")

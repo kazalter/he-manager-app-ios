@@ -254,11 +254,10 @@ struct PawchiveDownloadJobDetailView: View {
                     } else {
                         ForEach(attachments) { attachment in
                             if let mediaID = attachment.resolvedMediaID {
-                                NavigationLink {
-                                    MediaDetail(id: mediaID)
-                                } label: {
+                                Button { shelf.openMedia(ViewerLaunch(id: mediaID)) } label: {
                                     PawchiveAttachmentStatusRow(attachment: attachment)
                                 }
+                                .tint(.primary)
                                 .accessibilityIdentifier("pawchive-attachment-media-\(mediaID)")
                             } else {
                                 PawchiveAttachmentStatusRow(attachment: attachment)

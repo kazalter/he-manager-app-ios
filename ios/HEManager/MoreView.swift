@@ -6,6 +6,7 @@ struct MoreView: View {
     @EnvironmentObject private var shelf: Shelf
     @AppStorage("appearance") private var appearance = "system"
     @State private var confirm = false
+    @State private var detailsFilter = Filter()
 
     /// Row icon in a semantic tinted rounded tile so every section has crisp visual rhythm.
     private func row(_ title: String, _ icon: String, tint: Color = Color.heAccent) -> some View {
@@ -55,6 +56,9 @@ struct MoreView: View {
                     }
                 }
                 Section("我的媒体库") {
+                    NavigationLink {
+                        BrowseView(mode: .details, filter: $detailsFilter)
+                    } label: { row("作品详情", "info.circle", tint: .blue) }
                     NavigationLink { CreatorsView() } label: { row("创作者", "person.2", tint: .indigo) }
                     NavigationLink {
                         StatsDashboardView { shelf.openLibrary(with: $0) }

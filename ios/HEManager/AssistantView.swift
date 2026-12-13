@@ -872,6 +872,7 @@ private struct AssistantMessageRow: View {
 }
 
 private struct AssistantToolResults: View {
+    @EnvironmentObject private var shelf: Shelf
     let api: API
     let runId: String
     @State private var response: AssistantResults?
@@ -886,9 +887,7 @@ private struct AssistantToolResults: View {
             if !media.isEmpty {
                 Text("找到的作品").font(.subheadline.weight(.semibold))
                 ForEach(media.prefix(expanded ? media.count : 5)) { item in
-                    NavigationLink {
-                        MediaDetail(id: item.id)
-                    } label: {
+                    Button { shelf.openMedia(ViewerLaunch(id: item.id)) } label: {
                         mediaCard(item)
                     }
                     .buttonStyle(.plain)

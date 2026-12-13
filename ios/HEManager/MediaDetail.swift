@@ -298,6 +298,84 @@ final class MediaFeedSession: ObservableObject {
     }
 }
 
+/// Keep the original list and filters stable while the viewer pages through works.
+struct ViewerLaunch: Identifiable {
+    let id: Int
+    let first: Media?
+    let neighbors: [Media]
+    let feedContext: MediaFeedContext?
+    let startPage: Int?
+
+    init(_ media: Media, neighbors: [Media] = [], feedContext: MediaFeedContext? = nil, startPage: Int? = nil) {
+        id = media.id
+        first = media
+        self.neighbors = neighbors
+        self.feedContext = feedContext
+        self.startPage = startPage
+    }
+
+    // Download results and external favorites only carry the library ID.
+    init(id: Int) {
+        self.id = id
+        first = nil
+        neighbors = []
+        feedContext = nil
+        startPage = nil
+    }
+
+    func present(_ action: () -> Void) {
+        // The immersive stage animates itself. Audio uses the standard system transition.
+        var transaction = Transaction()
+        transaction.disablesAnimations = first?.kind != .audio
+        withTransaction(transaction, action)
+    }
+}
+
+extension View {
+    func mediaViewer(_ launch: Binding<ViewerLaunch?>,
+                     onCurrentMediaChange: @escaping (Int) -> Void = { _ in },
+                     onDismiss: @escaping () -> Void) -> some View {
+        fullScreenCover(item: launch, onDismiss: onDismiss) { request in
+            MediaViewer(request: request, onCurrentMediaChange: onCurrentMediaChange) {
+                launch.wrappedValue = nil
+            }
+        }
+    }
+}
+
+private struct MediaViewer: View {
+    let request: ViewerLaunch
+    let onCurrentMediaChange: (Int) -> Void
+    let close: () -> Void
+    @EnvironmentObject private var shelf: Shelf
+    @State private var resolved: Media?
+    @State private var error: String?
+    @State private var retry = 0
+
+    var body: some View {
+        if let first = request.first ?? resolved {
+            MediaStage(first: first, neighbors: request.neighbors, feedContext: request.feedContext,
+                       initialPage: request.startPage, onCurrentMediaChange: onCurrentMediaChange, close: close)
+                .presentationBackground(first.kind == .audio ? AnyShapeStyle(Color(.systemBackground)) : AnyShapeStyle(Color.clear))
+        } else {
+            VStack(spacing: 20) {
+                if let error { RetryView(message: error) { retry += 1 } }
+                else { ProgressView("正在打开作品") }
+                Button("返回", action: close).accessibilityIdentifier("closeViewer")
+            }
+            .task(id: retry) {
+                error = nil
+                do {
+                    let media = try await shelf.fetchMedia(request.id)
+                    if !Task.isCancelled { resolved = media }
+                } catch {
+                    if !Task.isCancelled { self.error = error.localizedDescription }
+                }
+            }
+        }
+    }
+}
+
 struct MediaDetail: View {
     let id: Int
     var neighbors: [Media] = []
@@ -309,10 +387,6 @@ struct MediaDetail: View {
     @State private var message: String?
     @State private var notice: String?
     @State private var retry = 0
-    private struct ViewerLaunch: Identifiable {
-        let id = UUID()
-        let startPage: Int?
-    }
 
     @State private var editing = false
     @State private var saving = false
@@ -357,21 +431,8 @@ struct MediaDetail: View {
                 .sheet(isPresented: $showingDiscard, onDismiss: { discardPreview = nil }) {
                     if let discardPreview { discardSheet(discardPreview) }
                 }
-                .fullScreenCover(item: $viewerLaunch, onDismiss: {
+                .mediaViewer($viewerLaunch, onCurrentMediaChange: { activeMediaID = $0 }) {
                     Task { await refreshAfterViewer() }
-                }) { launch in
-                    MediaStage(
-                        first: record.media,
-                        neighbors: neighbors,
-                        feedContext: feedContext,
-                        initialPage: launch.startPage,
-                        onCurrentMediaChange: { activeMediaID = $0 }
-                    ) {
-                        viewerLaunch = nil
-                    }
-                    // The immersive stage draws its own black backdrop and fades it while being
-                    // dragged away, so the detail page shows through like a navigation pop.
-                    .presentationBackground(record.media.kind == .audio ? AnyShapeStyle(Color(.systemBackground)) : AnyShapeStyle(Color.clear))
                 }
             } else if let message { RetryView(message: message) { retry += 1 } }
             else { ProgressView() }
@@ -712,17 +773,9 @@ struct MediaDetail: View {
         } catch { if !Task.isCancelled { message = error.localizedDescription } }
     }
 
-    /// Images, comics and video open without the system slide-up: the stage fades itself in and
-    /// leaves with the direction of the user's swipe. Audio keeps the standard sheet-style cover.
     private func openViewer(_ item: Media, startPage: Int?) {
-        let launch = ViewerLaunch(startPage: startPage)
-        guard item.kind != .audio else {
-            viewerLaunch = launch
-            return
-        }
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) { viewerLaunch = launch }
+        let launch = ViewerLaunch(item, neighbors: neighbors, feedContext: feedContext, startPage: startPage)
+        launch.present { viewerLaunch = launch }
     }
 
     @MainActor private func refreshAfterViewer() async {

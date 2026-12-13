@@ -280,9 +280,7 @@ struct StatsDashboardView: View {
         if !data.topVideos.isEmpty {
             Section("最长视频") {
                 ForEach(data.topVideos) { video in
-                    NavigationLink {
-                        MediaDetail(id: video.id)
-                    } label: {
+                    Button { shelf.openMedia(ViewerLaunch(id: video.id)) } label: {
                         HStack(spacing: 10) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(video.title).lineLimit(1)
@@ -297,6 +295,7 @@ struct StatsDashboardView: View {
                                 .monospacedDigit()
                         }
                     }
+                    .tint(.primary)
                 }
             }
         }

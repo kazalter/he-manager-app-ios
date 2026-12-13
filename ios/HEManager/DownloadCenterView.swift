@@ -87,6 +87,7 @@ struct DownloadCenterView: View {
 }
 
 struct DownloadJobView: View {
+    @EnvironmentObject private var shelf: Shelf
     let jobID: String
     @EnvironmentObject private var downloads: FavoriteDownloads
     @Environment(\.scenePhase) private var scenePhase
@@ -142,9 +143,11 @@ struct DownloadJobView: View {
                         let task = tasks[id]
                         let title = record.request.titles[id] ?? "作品 \(id)"
                         if let mediaID = result?.localMediaId {
-                            NavigationLink { MediaDetail(id: mediaID) } label: {
+                            Button { shelf.openMedia(ViewerLaunch(id: mediaID)) } label: {
                                 entryRow(title: title, task: task, result: result, job: job, unit: record.request.provider.fileUnit)
-                            }.accessibilityIdentifier("download-result-\(id)")
+                            }
+                            .tint(.primary)
+                            .accessibilityIdentifier("download-result-\(id)")
                         } else {
                             entryRow(title: title, task: task, result: result, job: job, unit: record.request.provider.fileUnit)
                         }

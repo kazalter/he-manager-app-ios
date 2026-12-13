@@ -1321,11 +1321,10 @@ private struct XPostDetailView: View {
                             .foregroundStyle(.secondary)
                     } else {
                         ForEach(importedMedia) { item in
-                            NavigationLink {
-                                MediaDetail(id: item.id, neighbors: importedMedia)
-                            } label: {
+                            Button { shelf.openMedia(ViewerLaunch(item, neighbors: importedMedia)) } label: {
                                 GalleryTile(item: item, list: true)
                             }
+                            .tint(.primary)
                         }
                     }
                 }
@@ -1546,11 +1545,10 @@ struct XImportJobDetailView: View {
                             }
                         } else {
                             ForEach(recentMedia) { item in
-                                NavigationLink {
-                                    MediaDetail(id: item.id, neighbors: recentMedia)
-                                } label: {
+                                Button { shelf.openMedia(ViewerLaunch(item, neighbors: recentMedia)) } label: {
                                     GalleryTile(item: item, list: true)
                                 }
+                                .tint(.primary)
                             }
                         }
                     }

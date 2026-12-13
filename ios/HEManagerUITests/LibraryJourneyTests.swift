@@ -41,6 +41,55 @@ final class LibraryJourneyTests: XCTestCase {
         signOutFromMore(app)
     }
 
+    @MainActor func testDirectViewingAndDetailsBrowser() async throws {
+        let app = try await startFixture()
+        switchTab("媒体库", in: app)
+        for (kind, id, viewer) in [("漫画", 4, "readerImage"), ("图片", 3, "readerImage"),
+                                   ("视频", 2, "nativePlayer"), ("音频", 1, "track-1")] {
+            app.buttons[kind].tap()
+            let card = app.buttons["media-\(id)"]
+            XCTAssertTrue(card.waitForExistence(timeout: 8))
+            card.tap()
+            XCTAssertTrue(element(viewer, in: app).waitForExistence(timeout: 10), kind)
+            closeDirectViewer(app)
+            XCTAssertTrue(card.waitForExistence(timeout: 8))
+            XCTAssertFalse(app.buttons["openMedia"].exists)
+        }
+
+        switchTab("更多", in: app)
+        tapMoreRow("作品详情", in: app)
+        XCTAssertTrue(app.textFields["library-search"].waitForExistence(timeout: 8))
+        app.buttons["漫画"].tap()
+        let manga = app.buttons["media-4"]
+        XCTAssertTrue(manga.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["media-1"].exists)
+        manga.tap()
+        XCTAssertTrue(app.buttons["openMedia"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["favorite"].exists)
+        back(app)
+        XCTAssertTrue(app.buttons["漫画"].isSelected)
+        switchTab("媒体库", in: app)
+        let audio = app.buttons["media-1"]
+        XCTAssertTrue(audio.waitForExistence(timeout: 8))
+        XCTAssertFalse(manga.exists)
+        audio.press(forDuration: 0.8)
+        app.buttons["作品详情"].tap()
+        XCTAssertTrue(app.buttons["openMedia"].waitForExistence(timeout: 8))
+        back(app)
+        signOutFromMore(app)
+    }
+
+    @MainActor private func closeDirectViewer(_ app: XCUIApplication) {
+        let close = app.buttons["closeViewer"]
+        if !close.exists {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        }
+        XCTAssertTrue(close.waitForExistence(timeout: 6))
+        close.tap()
+        XCTAssertTrue(waitForDisappearance(close, timeout: 6))
+        XCTAssertFalse(app.buttons["openMedia"].exists)
+    }
+
     @MainActor func testLibraryJourney() async throws {
         guard (try? await URLSession.shared.data(from: URL(string: endpoint + "/auth/status")!)) != nil else {
             throw XCTSkip("先运行 Tests/serve_fixture.py 以启动独立测试库。")
@@ -94,7 +143,8 @@ final class LibraryJourneyTests: XCTestCase {
         app.buttons["漫画"].tap()
         XCTAssertTrue(book.waitForExistence(timeout: 8))
         XCTAssertFalse(app.buttons["media-2"].exists)
-        book.tap()
+        book.press(forDuration: 0.8)
+        app.buttons["作品详情"].tap()
         let heart = app.buttons["favorite"]
         XCTAssertTrue(heart.waitForExistence(timeout: 8))
         if heart.label == "取消收藏" { heart.tap() }
@@ -112,9 +162,17 @@ final class LibraryJourneyTests: XCTestCase {
         if !next.exists { center.tap() }
         XCTAssertTrue(next.waitForExistence(timeout: 8))
         // Start the fixture at page 1 even after a prior test run.
-        while app.buttons["上一页"].isEnabled { app.buttons["上一页"].tap() }
+        let currentPage = element("readerImage", in: app)
+        while app.buttons["上一页"].isEnabled {
+            let previousLabel = currentPage.label
+            app.buttons["上一页"].tap()
+            let pageChanged = expectation(for: NSPredicate(format: "exists == true AND label != %@", previousLabel),
+                                          evaluatedWith: currentPage)
+            await fulfillment(of: [pageChanged], timeout: 8)
+        }
         next.tap()
-        XCTAssertTrue(app.descendants(matching: .any)["readerImage"].waitForExistence(timeout: 10))
+        let pageTwo = expectation(for: NSPredicate(format: "label == %@", "第 2 页"), evaluatedWith: currentPage)
+        await fulfillment(of: [pageTwo], timeout: 10)
         if !app.buttons["阅读方式"].exists { center.tap() }
         app.buttons["阅读方式"].tap()
         app.buttons["长条滚动"].tap()
@@ -134,11 +192,19 @@ final class LibraryJourneyTests: XCTestCase {
         app.tabBars.buttons["收藏"].tap()
         XCTAssertTrue(book.waitForExistence(timeout: 10))
 
+        book.tap()
+        XCTAssertTrue(element("readerImage", in: app).waitForExistence(timeout: 10))
+        closeDirectViewer(app)
+        XCTAssertTrue(book.waitForExistence(timeout: 8))
+
         app.tabBars.buttons["更多"].tap()
         app.buttons["创作者"].tap()
         app.staticTexts["Fixture Studio"].tap()
-        app.staticTexts["Fixture manga"].tap()
-        XCTAssertTrue(app.buttons["openMedia"].waitForExistence(timeout: 8))
+        let creatorWork = app.buttons["creator-work-4"]
+        XCTAssertTrue(creatorWork.waitForExistence(timeout: 8))
+        creatorWork.tap()
+        XCTAssertTrue(element("readerImage", in: app).waitForExistence(timeout: 8))
+        closeDirectViewer(app)
 
         app.tabBars.buttons["发现"].tap()
         XCTAssertTrue(app.staticTexts["已同步收藏"].waitForExistence(timeout: 8))
@@ -146,14 +212,27 @@ final class LibraryJourneyTests: XCTestCase {
         discoverShot.name = "发现"
         discoverShot.lifetime = .keepAlways
         add(discoverShot)
-        app.tabBars.buttons["媒体库"].tap()
-        if app.buttons["openMedia"].exists { app.navigationBars.buttons.element(boundBy: 0).tap() }
+        app.tabBars.buttons["更多"].tap()
+        for _ in 0..<4 where !app.buttons["数据看板"].exists && app.navigationBars.buttons.firstMatch.exists {
+            app.navigationBars.buttons.element(boundBy: 0).tap()
+        }
+        app.buttons["数据看板"].tap()
+        XCTAssertTrue(element("stats-dashboard-view", in: app).waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["资产结构"].waitForExistence(timeout: 8))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        signOut(app)
+        XCTAssertTrue(connect.waitForExistence(timeout: 8))
+    }
+
+    @MainActor func testDirectPlaybackAndProgress() async throws {
+        let app = try await startFixture()
+        switchTab("媒体库", in: app)
+        let center = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         for (kind, id) in [("图片", 3), ("视频", 2), ("音频", 1)] {
             app.buttons[kind].tap()
             let work = app.buttons["media-\(id)"]
             XCTAssertTrue(work.waitForExistence(timeout: 8))
             work.tap()
-            app.buttons["openMedia"].tap()
             if kind == "图片" {
                 XCTAssertTrue(app.descendants(matching: .any)["readerImage"].waitForExistence(timeout: 8))
                 XCTAssertFalse(app.buttons["上一个"].exists)
@@ -169,16 +248,15 @@ final class LibraryJourneyTests: XCTestCase {
                 // Wait for AVPlayer to decode real fixture media and write a position.
                 try await Task.sleep(for: .seconds(4))
                 app.buttons["closeViewer"].tap()
-                XCTAssertTrue(app.descendants(matching: .any)["savedPosition"].firstMatch.waitForExistence(timeout: 8))
             } else {
                 // Immersive X-style video player + Telegram horizontal swipe switching.
                 XCTAssertTrue(element("nativePlayer", in: app).waitForExistence(timeout: 8))
                 XCTAssertFalse(app.buttons["上一个"].exists)
                 XCTAssertFalse(app.buttons["下一个"].exists)
                 // Swipe horizontally in the middle of the screen to switch to neighboring video and back.
-                let midRight = app.coordinate(withNormalizedOffset: CGVector(dx: 0.80, dy: 0.50))
-                let midLeft = app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.50))
-                midLeft.press(forDuration: 0.05, thenDragTo: midRight)
+                let midRight = app.coordinate(withNormalizedOffset: CGVector(dx: 0.90, dy: 0.50))
+                let midLeft = app.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.50))
+                midLeft.press(forDuration: 0.05, thenDragTo: midRight, withVelocity: .fast, thenHoldForDuration: 0)
                 try await Task.sleep(for: .seconds(1))
                 center.tap()
                 XCTAssertTrue(element("video-fullscreen-toggle", in: app).waitForExistence(timeout: 6))
@@ -187,26 +265,22 @@ final class LibraryJourneyTests: XCTestCase {
                 videoShot.name = "全屏视频播放器"
                 videoShot.lifetime = .keepAlways
                 add(videoShot)
-                midRight.press(forDuration: 0.05, thenDragTo: midLeft)
+                midRight.press(forDuration: 0.05, thenDragTo: midLeft, withVelocity: .fast, thenHoldForDuration: 0)
                 // Wait for AVPlayer to decode real fixture media and write a position.
                 try await Task.sleep(for: .seconds(4))
                 if !app.buttons["closeViewer"].exists { center.tap() }
                 XCTAssertTrue(app.buttons["closeViewer"].waitForExistence(timeout: 6))
                 app.buttons["closeViewer"].tap()
-                XCTAssertTrue(app.descendants(matching: .any)["savedPosition"].firstMatch.waitForExistence(timeout: 8))
             }
-            app.navigationBars.buttons.element(boundBy: 0).tap()
+            XCTAssertTrue(work.waitForExistence(timeout: 8))
+            XCTAssertFalse(app.buttons["openMedia"].exists)
+            if kind != "图片" {
+                let token = try await adminToken()
+                let saved = try await apiJSON("mobile/media/\(id)", token: token) as? [String: Any]
+                XCTAssertGreaterThan(saved?["progress"] as? Int ?? 0, 0)
+            }
         }
-        app.tabBars.buttons["更多"].tap()
-        for _ in 0..<4 where !app.buttons["数据看板"].exists && app.navigationBars.buttons.firstMatch.exists {
-            app.navigationBars.buttons.element(boundBy: 0).tap()
-        }
-        app.buttons["数据看板"].tap()
-        XCTAssertTrue(element("stats-dashboard-view", in: app).waitForExistence(timeout: 8))
-        XCTAssertTrue(app.staticTexts["资产结构"].waitForExistence(timeout: 8))
-        app.navigationBars.buttons.element(boundBy: 0).tap()
-        signOut(app)
-        XCTAssertTrue(connect.waitForExistence(timeout: 8))
+        signOutFromMore(app)
     }
 
     @MainActor func testVideoLoopsAndPausesAtEnd() async throws {
@@ -216,7 +290,6 @@ final class LibraryJourneyTests: XCTestCase {
         let video = app.buttons["media-2"]
         XCTAssertTrue(video.waitForExistence(timeout: 8))
         video.tap()
-        app.buttons["openMedia"].tap()
         XCTAssertTrue(element("nativePlayer", in: app).waitForExistence(timeout: 8))
 
         let order = app.buttons["video-order-toggle"]
@@ -280,7 +353,6 @@ final class LibraryJourneyTests: XCTestCase {
         let video = app.buttons["media-2"]
         XCTAssertTrue(video.waitForExistence(timeout: 8))
         video.tap()
-        app.buttons["openMedia"].tap()
         XCTAssertTrue(element("nativePlayer", in: app).waitForExistence(timeout: 8))
 
         let playerTap = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
@@ -354,8 +426,6 @@ final class LibraryJourneyTests: XCTestCase {
         let manga = app.buttons["media-4"]
         XCTAssertTrue(manga.waitForExistence(timeout: 8))
         manga.tap()
-        XCTAssertTrue(app.buttons["openMedia"].waitForExistence(timeout: 8))
-        app.buttons["openMedia"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["readerImage"].waitForExistence(timeout: 10)
                       || element("comicStrip", in: app).waitForExistence(timeout: 2))
         if !app.buttons["阅读方式"].exists { center.tap() }
@@ -377,16 +447,13 @@ final class LibraryJourneyTests: XCTestCase {
         if !app.buttons["closeViewer"].exists { center.tap() }
         XCTAssertTrue(app.buttons["closeViewer"].waitForExistence(timeout: 6))
         app.buttons["closeViewer"].tap()
-        XCTAssertTrue(app.buttons["openMedia"].waitForExistence(timeout: 8))
-        back(app)
+        XCTAssertTrue(manga.waitForExistence(timeout: 8))
 
         // 2. Image strip mode toggle + zoom
         app.buttons["图片"].tap()
         let photo = app.buttons["media-3"]
         XCTAssertTrue(photo.waitForExistence(timeout: 8))
         photo.tap()
-        XCTAssertTrue(app.buttons["openMedia"].waitForExistence(timeout: 8))
-        app.buttons["openMedia"].tap()
         XCTAssertTrue(element("readerImage", in: app).waitForExistence(timeout: 8)
                       || element("imageStrip", in: app).waitForExistence(timeout: 2))
         if !app.buttons["阅读方式"].exists { center.tap() }
@@ -409,16 +476,13 @@ final class LibraryJourneyTests: XCTestCase {
         if !app.buttons["closeViewer"].exists { center.tap() }
         XCTAssertTrue(app.buttons["closeViewer"].waitForExistence(timeout: 6))
         app.buttons["closeViewer"].tap()
-        XCTAssertTrue(app.buttons["openMedia"].waitForExistence(timeout: 8))
-        back(app)
+        XCTAssertTrue(photo.waitForExistence(timeout: 8))
 
         // 3. Landscape fullscreen video exact centering
         app.buttons["视频"].tap()
         let video = app.buttons["media-2"]
         XCTAssertTrue(video.waitForExistence(timeout: 8))
         video.tap()
-        XCTAssertTrue(app.buttons["openMedia"].waitForExistence(timeout: 8))
-        app.buttons["openMedia"].tap()
         let player = element("nativePlayer", in: app)
         XCTAssertTrue(player.waitForExistence(timeout: 8))
         center.tap()
@@ -458,8 +522,7 @@ final class LibraryJourneyTests: XCTestCase {
         if !app.buttons["closeViewer"].exists { center.tap() }
         XCTAssertTrue(app.buttons["closeViewer"].waitForExistence(timeout: 6))
         app.buttons["closeViewer"].tap()
-        XCTAssertTrue(app.buttons["openMedia"].waitForExistence(timeout: 8))
-        back(app)
+        XCTAssertTrue(video.waitForExistence(timeout: 8))
 
         signOutFromMore(app)
     }
@@ -474,9 +537,8 @@ final class LibraryJourneyTests: XCTestCase {
         let imported = element("external-work-101", in: app)
         XCTAssertTrue(imported.waitForExistence(timeout: 10))
         imported.tap()
-        XCTAssertTrue(app.buttons["openMedia"].waitForExistence(timeout: 8))
-        XCTAssertTrue(app.staticTexts["Fixture manga"].exists)
-        back(app)
+        XCTAssertTrue(element("readerImage", in: app).waitForExistence(timeout: 8))
+        closeDirectViewer(app)
 
         let search = app.textFields["external-search"]
         XCTAssertTrue(search.waitForExistence(timeout: 8))
@@ -516,8 +578,8 @@ final class LibraryJourneyTests: XCTestCase {
         XCTAssertTrue(retried.waitForExistence(timeout: 16))
         XCTAssertFalse(element("download-result-102", in: app).exists)
         retried.tap()
-        XCTAssertTrue(app.staticTexts["Fixture WNACG retry"].waitForExistence(timeout: 8))
-        XCTAssertTrue(app.buttons["openMedia"].waitForExistence(timeout: 8))
+        XCTAssertTrue(element("readerImage", in: app).waitForExistence(timeout: 8))
+        closeDirectViewer(app)
         try await verifyExternalReadback(imported: [102, 103], pending: [105])
         signOutFromMore(app)
     }
@@ -583,8 +645,6 @@ final class LibraryJourneyTests: XCTestCase {
         let audioResult = element("download-result-301", in: app)
         XCTAssertTrue(audioResult.waitForExistence(timeout: 16))
         audioResult.tap()
-        XCTAssertTrue(app.buttons["openMedia"].waitForExistence(timeout: 8))
-        app.buttons["openMedia"].tap()
         XCTAssertTrue(app.buttons["track-1"].waitForExistence(timeout: 8))
         XCTAssertFalse(app.buttons["track-2"].exists)
         app.buttons["closeViewer"].tap()
@@ -618,8 +678,8 @@ final class LibraryJourneyTests: XCTestCase {
         let importedMediaTile = app.staticTexts["Fixture image"].firstMatch
         XCTAssertTrue(importedMediaTile.waitForExistence(timeout: 10), "已导入的 X 帖子应展示关联的本地媒体")
         importedMediaTile.tap()
-        XCTAssertTrue(app.buttons["openMedia"].waitForExistence(timeout: 10))
-        back(app)
+        XCTAssertTrue(element("readerImage", in: app).waitForExistence(timeout: 10))
+        closeDirectViewer(app)
         back(app)
 
         let syncButton = element("x-sync-button", in: app)
@@ -794,7 +854,9 @@ final class LibraryJourneyTests: XCTestCase {
         keepScreenshot(app, name: "Pawchive 下载详情")
 
         importedAttachment.tap()
-        XCTAssertTrue(app.buttons["openMedia"].waitForExistence(timeout: 10))
+        XCTAssertTrue(element("readerImage", in: app).waitForExistence(timeout: 10)
+                      || element("nativePlayer", in: app).waitForExistence(timeout: 5))
+        closeDirectViewer(app)
 
         switchTab("更多", in: app)
         popToMoreRoot(app)
@@ -1037,8 +1099,6 @@ final class LibraryJourneyTests: XCTestCase {
         let lastOnPage1 = app.buttons["media-104"]
         XCTAssertTrue(scrollDownTo(lastOnPage1, in: app, maxSwipes: 22, requireHittable: true), "第 1 页第 36 张图片 media-104 应存在")
         lastOnPage1.tap()
-        XCTAssertTrue(app.buttons["openMedia"].waitForExistence(timeout: 8))
-        app.buttons["openMedia"].tap()
 
         let center = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         let readerImage = element("readerImage", in: app)
@@ -1064,7 +1124,6 @@ final class LibraryJourneyTests: XCTestCase {
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "37 / 41")).firstMatch.waitForExistence(timeout: 8), "图片阅读应支持跨分页继续翻页到 37 / 41")
         if !app.buttons["closeViewer"].exists { center.tap() }
         app.buttons["closeViewer"].tap()
-        back(app)
 
         // Filter manga (2 total: media-200 then media-4) and step across books
         let mangaChip = app.buttons["漫画"]
@@ -1073,8 +1132,6 @@ final class LibraryJourneyTests: XCTestCase {
         let manga1 = app.buttons["media-200"]
         XCTAssertTrue(manga1.waitForExistence(timeout: 8))
         manga1.tap()
-        XCTAssertTrue(app.buttons["openMedia"].waitForExistence(timeout: 8))
-        app.buttons["openMedia"].tap()
         XCTAssertTrue(readerImage.waitForExistence(timeout: 10))
         center.tap()
         app.buttons["阅读方式"].tap()
@@ -1085,7 +1142,6 @@ final class LibraryJourneyTests: XCTestCase {
         if !app.buttons["closeViewer"].exists { center.tap() }
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "2 / 2")).firstMatch.waitForExistence(timeout: 8))
         app.buttons["closeViewer"].tap()
-        back(app)
 
         signOutFromMore(app)
     }
@@ -1095,6 +1151,8 @@ final class LibraryJourneyTests: XCTestCase {
         let token = try await adminToken()
 
         // 1. M3 Detail & WorkEditor + Creators
+        switchTab("更多", in: app)
+        tapMoreRow("作品详情", in: app)
         let mangaCard = app.buttons["media-4"]
         XCTAssertTrue(mangaCard.waitForExistence(timeout: 12))
         mangaCard.tap()
@@ -1147,7 +1205,7 @@ final class LibraryJourneyTests: XCTestCase {
         XCTAssertTrue(studioRow.waitForExistence(timeout: 8))
         studioRow.tap()
         XCTAssertTrue(element("creator-detail-filter", in: app).waitForExistence(timeout: 8))
-        XCTAssertTrue(app.staticTexts["Fixture manga"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["creator-work-4"].waitForExistence(timeout: 8))
         popToMoreRoot(app)
 
         // 2. M4 Stats Dashboard & Drill-Down

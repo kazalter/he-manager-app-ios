@@ -345,7 +345,7 @@ private struct CreatorWorksReply: Decodable {
 
     static func fetch(key: String, api: API) async throws -> Self {
         let data = try await api.data("mobile/creators/detail", query: [.init(name: "key", value: key)]).0
-        // This endpoint serializes ORM rows without loading their tags. MediaDetail fetches the full record.
+        // This endpoint serializes ORM rows without loading their tags.
         guard var reply = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let media = reply["media"] as? [[String: Any]] else {
             return try api.decode(Self.self, data)
@@ -423,9 +423,11 @@ struct CreatorWorks: View {
                     ContentUnavailableView("该筛选条件下暂无作品", systemImage: "rectangle.stack")
                 } else {
                     ForEach(filtered) { item in
-                        NavigationLink { MediaDetail(id: item.id, neighbors: neighbors) } label: {
+                        Button { shelf.openMedia(ViewerLaunch(item.media, neighbors: neighbors)) } label: {
                             workRow(item.media)
                         }
+                        .tint(.primary)
+                        .accessibilityIdentifier("creator-work-\(item.id)")
                     }
                 }
             }

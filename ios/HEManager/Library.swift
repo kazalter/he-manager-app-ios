@@ -26,7 +26,7 @@ final class Shelf: ObservableObject {
     @Published private(set) var libraryJumpRevision = 0
     @Published var revision = 0
     @Published var syncError: String?
-    @Published var presentedAudio: Media?
+    @Published var viewerLaunch: ViewerLaunch?
     // Chain writes per work so an older position cannot finish after a newer one.
     private var positions: [Int: Task<Void, Never>] = [:]
     private var generations: [Int: UUID] = [:]
@@ -46,12 +46,24 @@ final class Shelf: ObservableObject {
         activeTab = .library
     }
 
+    func openMedia(_ launch: ViewerLaunch) {
+        guard viewerLaunch == nil else { return }
+        launch.present { viewerLaunch = launch }
+    }
+
+    func refreshAfterViewing() async {
+        // Wait for the reader/player to persist progress before reloading the list and history.
+        let pending = Array(positions.values)
+        for write in pending { await write.value }
+        revision += 1
+    }
+
     func resetCaches() {
         warmupTask?.cancel()
         warmupTask = nil
         browseCache.removeAll()
         audioPlayback.stop()
-        presentedAudio = nil
+        viewerLaunch = nil
         coverPipeline.reset()
         for task in positions.values { task.cancel() }
         positions.removeAll()
@@ -172,21 +184,19 @@ struct LibraryRoot: View {
     }
     var body: some View {
         TabView(selection: $shelf.activeTab) {
-            BrowseView(favorites: false)
+            NavigationStack { BrowseView(mode: .library, filter: $shelf.libraryFilter) }
                 .tabItem { Label("媒体库", systemImage: "rectangle.stack") }
                 .tag(AppTab.library)
             DiscoverView()
                 .tabItem { Label("发现", systemImage: "safari") }
                 .tag(AppTab.discover)
-            BrowseView(favorites: true)
+            NavigationStack { BrowseView(mode: .favorites, filter: $shelf.favoritesFilter) }
                 .tabItem { Label("收藏", systemImage: "heart") }
                 .tag(AppTab.favorites)
             MoreView(session: session)
                 .tabItem { Label("更多", systemImage: "ellipsis.circle") }
                 .tag(AppTab.more)
         }
-        .environmentObject(shelf)
-        .environment(\.shelfStore, shelf)
         .environmentObject(downloads)
         .onChange(of: downloads.libraryRevision) { _, _ in shelf.revision += 1 }
         .onChange(of: connection.session?.id) { _, newID in
@@ -198,30 +208,11 @@ struct LibraryRoot: View {
         .alert("同步提示", isPresented: Binding(get: { shelf.syncError != nil }, set: { if !$0 { shelf.syncError = nil } })) {
             Button("好") { shelf.syncError = nil }
         } message: { Text(shelf.syncError ?? "") }
-        .fullScreenCover(item: $shelf.presentedAudio) { media in
-            NavigationStack {
-                PlayerView(media: media)
-                    .navigationTitle(media.title)
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button {
-                                HEHaptics.light()
-                                shelf.audioPlayback.save(force: true)
-                                shelf.presentedAudio = nil
-                            } label: {
-                                Image(systemName: "chevron.left")
-                                    .font(.system(size: 16, weight: .semibold))
-                            }
-                            .accessibilityIdentifier("closeViewer")
-                            .accessibilityLabel("返回")
-                        }
-                    }
-            }
-            .environmentObject(shelf)
-            .environment(\.shelfStore, shelf)
-            .tint(.heAccent)
+        .mediaViewer($shelf.viewerLaunch) {
+            Task { await shelf.refreshAfterViewing() }
         }
+        .environmentObject(shelf)
+        .environment(\.shelfStore, shelf)
     }
 }
 
@@ -234,7 +225,7 @@ struct HEMiniAudioInsetModifier: ViewModifier {
         if let shelf {
             content.safeAreaInset(edge: .bottom, spacing: 0) {
                 MiniAudioPlayerBar(playback: shelf.audioPlayback) { media in
-                    shelf.presentedAudio = media
+                    shelf.openMedia(ViewerLaunch(media))
                 }
             }
         } else {
@@ -431,6 +422,8 @@ private struct BrowseGalleryGrid: View {
     let columnCount: Int
     let wide: Bool
     let resolution: CoverResolution
+    let onOpen: (Media) -> Void
+    let onDetails: ((Media) -> Void)?
     let onPrefetchFrom: (Int) -> Void
 
     private var gridColumns: [GridItem] {
@@ -440,11 +433,16 @@ private struct BrowseGalleryGrid: View {
     var body: some View {
         LazyVGrid(columns: gridColumns, spacing: list ? 8 : HETheme.Space.margin) {
             ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                NavigationLink(value: item.id) {
+                Button { onOpen(item) } label: {
                     GalleryTile(item: item, list: list, wide: wide, resolution: resolution)
                         .equatable()
                 }
                 .buttonStyle(HETactileButtonStyle(scale: list ? 0.985 : 0.968))
+                .contextMenu {
+                    if let onDetails {
+                        Button("作品详情", systemImage: "info.circle") { onDetails(item) }
+                    }
+                }
                 .accessibilityIdentifier("media-\(item.id)")
                 .onAppear {
                     if index % max(1, columnCount) == 0 {
@@ -458,9 +456,14 @@ private struct BrowseGalleryGrid: View {
 }
 
 struct BrowseView: View {
-    let favorites: Bool
+    enum Mode: String {
+        case library = "媒体库", favorites = "收藏", details = "作品详情"
+    }
+
+    let mode: Mode
+    @Binding var filter: Filter
     @EnvironmentObject private var shelf: Shelf
-    @State private var path = NavigationPath()
+    @State private var detailID: Int?
     @State private var items: [Media] = []
     @State private var currentPage = 1
     @State private var total: Int?
@@ -482,18 +485,28 @@ struct BrowseView: View {
     @State private var loadedRevision = -1
     @Namespace private var kindChipNamespace
     @Environment(\.horizontalSizeClass) private var sizeClass
-    private var heading: String { favorites ? "收藏" : "媒体库" }
-    private var isActiveTab: Bool { favorites ? shelf.activeTab == .favorites : shelf.activeTab == .library }
-    private var filterBinding: Binding<Filter> {
-        favorites ? $shelf.favoritesFilter : $shelf.libraryFilter
-    }
-    private var filter: Filter {
-        get { favorites ? shelf.favoritesFilter : shelf.libraryFilter }
-        nonmutating set {
-            if favorites { shelf.favoritesFilter = newValue }
-            else { shelf.libraryFilter = newValue }
+    private var heading: String { mode.rawValue }
+    private var favorites: Bool { mode == .favorites }
+    private var isActiveTab: Bool {
+        switch mode {
+        case .library: shelf.activeTab == .library
+        case .favorites: shelf.activeTab == .favorites
+        case .details: shelf.activeTab == .more
         }
     }
+    private var feedContext: MediaFeedContext {
+        MediaFeedContext(favorites: favorites, filter: filter, seed: seed,
+                         pageOffset: (currentPage - 1) * pageSize, pageTotal: total)
+    }
+
+    private func open(_ item: Media) {
+        if mode == .details || item.kind == nil {
+            detailID = item.id
+        } else {
+            shelf.openMedia(ViewerLaunch(item, neighbors: items, feedContext: feedContext))
+        }
+    }
+
     private var advancedCount: Int { filter.advancedCount }
     private var columnCount: Int { list ? 1 : min(6, max(1, columns) + (sizeClass == .regular ? 2 : 0)) }
     private var tileResolution: CoverResolution {
@@ -511,16 +524,16 @@ struct BrowseView: View {
                                style: .continuous)
     }
     private var spotlight: Media? {
-        guard !favorites, filter == Filter() else { return nil }
+        guard mode == .library, filter == Filter() else { return nil }
         return history.first ?? items.first
     }
     var body: some View {
-        NavigationStack(path: $path) {
+        Group {
             ScrollViewReader { scrollProxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: HETheme.Space.stack) {
                         Color.clear.frame(height: 0).id("browse-top")
-                        if !favorites {
+                        if mode == .library {
                             mediaKindSwitcher
                                 .padding(.horizontal)
                         }
@@ -528,7 +541,7 @@ struct BrowseView: View {
                             spotlightSection(spotlight)
                         }
 
-                        if favorites {
+                        if mode != .library {
                             kindChipRow
                                 .padding(.horizontal)
                                 .animation(HETheme.Motion.snappy, value: filter.kind)
@@ -564,7 +577,9 @@ struct BrowseView: View {
                                 list: list,
                                 columnCount: columnCount,
                                 wide: filter.kind == .video,
-                                resolution: tileResolution
+                                resolution: tileResolution,
+                                onOpen: open,
+                                onDetails: mode == .details ? nil : { detailID = $0.id }
                             ) { startIndex in
                                 prefetchAhead(from: startIndex)
                             }
@@ -578,7 +593,7 @@ struct BrowseView: View {
                             ContentUnavailableView(
                                 favorites && filter == Filter() ? "还没有收藏" : "没有找到作品",
                                 systemImage: favorites ? "heart" : "rectangle.stack",
-                                description: Text(favorites && filter == Filter() ? "在作品详情中点爱心，即可加入收藏。" : "试试其他关键词或筛选条件。")
+                                description: Text(favorites && filter == Filter() ? "在媒体库长按作品，选择「作品详情」后点爱心。" : "试试其他关键词或筛选条件。")
                             )
                             .padding(.top, 28)
                         }
@@ -614,10 +629,10 @@ struct BrowseView: View {
                     }
                 }
             }
-            .toolbar(favorites ? .visible : .hidden, for: .navigationBar)
+            .toolbar(mode == .library ? .hidden : .visible, for: .navigationBar)
             .safeAreaInset(edge: .top, spacing: 0) {
                 VStack(spacing: 0) {
-                    HESearchField(prompt: "搜索标题、作者或标签", text: filterBinding.search, identifier: "library-search")
+                    HESearchField(prompt: "搜索标题、作者或标签", text: $filter.search, identifier: "library-search")
                         .padding(.horizontal)
                         .padding(.vertical, 7)
                     Divider().opacity(0.45)
@@ -629,25 +644,15 @@ struct BrowseView: View {
             }.scrollDismissesKeyboard(.interactively)
             .sheet(isPresented: $filterSheet) { FilterSheet(selection: filter) { filter = $0 } }
             .refreshable {
-                if !favorites { historyRevision += 1 }
+                if mode == .library { historyRevision += 1 }
                 await load(page: currentPage)
             }
-            .navigationDestination(for: Int.self) { id in
-                MediaDetail(
-                    id: id,
-                    neighbors: items,
-                    feedContext: MediaFeedContext(
-                        favorites: favorites,
-                        filter: filter,
-                        seed: seed,
-                        pageOffset: (currentPage - 1) * pageSize,
-                        pageTotal: total
-                    )
-                )
-                .toolbar(.visible, for: .navigationBar)
+            .navigationDestination(item: $detailID) { id in
+                MediaDetail(id: id, neighbors: items, feedContext: feedContext)
+                    .toolbar(.visible, for: .navigationBar)
             }
             .onChange(of: shelf.libraryJumpRevision) { _, _ in
-                if !favorites { path = NavigationPath() }
+                if mode == .library { detailID = nil }
             }
             .task(id: filter) {
                 if loadedFilter != filter {
@@ -659,7 +664,7 @@ struct BrowseView: View {
                 }
             }
             .task(id: historyRevision) {
-                guard !favorites else { return }
+                guard mode == .library else { return }
                 let recent = try? await shelf.api.get([Media].self, "mobile/media", query: [.init(name: "sort", value: "opened"), .init(name: "view_status", value: "viewing"), .init(name: "limit", value: "8")])
                 if !Task.isCancelled, let recent {
                     history = recent.filter { $0.lastOpenedAt != nil }
@@ -668,17 +673,17 @@ struct BrowseView: View {
                 }
             }
             .onChange(of: shelf.revision) { _, _ in
-                if !favorites { historyRevision += 1 }
+                if mode == .library { historyRevision += 1 }
                 if loadedFilter != nil { Task { await load(page: currentPage) } }
             }
             .onChange(of: shelf.activeTab) { _, _ in
                 guard isActiveTab, loadedFilter != nil, loadedRevision != shelf.revision else { return }
-                if !favorites { historyRevision += 1 }
+                if mode == .library { historyRevision += 1 }
                 Task { await load(page: currentPage) }
             }
             .onAppear {
                 guard isActiveTab, loadedFilter != nil, loadedRevision != shelf.revision, !busy else { return }
-                if !favorites { historyRevision += 1 }
+                if mode == .library { historyRevision += 1 }
                 Task { await load(page: currentPage) }
             }
         }
@@ -690,7 +695,7 @@ struct BrowseView: View {
             VStack(spacing: 8) {
                 TabView(selection: $resumeIndex) {
                     ForEach(Array(history.enumerated()), id: \.element.id) { index, item in
-                        NavigationLink(value: item.id) { ContinueCard(item: item, continuing: true) }
+                        Button { open(item) } label: { ContinueCard(item: item, continuing: true) }
                             .buttonStyle(HETactileButtonStyle(scale: 0.985))
                             .tag(index)
                     }
@@ -723,7 +728,7 @@ struct BrowseView: View {
                 .accessibilityHidden(true)
             }
         } else {
-            NavigationLink(value: spotlight.id) {
+            Button { open(spotlight) } label: {
                 ContinueCard(item: spotlight, continuing: !history.isEmpty)
             }
             .buttonStyle(HETactileButtonStyle(scale: 0.985))
@@ -827,7 +832,7 @@ struct BrowseView: View {
                 .contentTransition(.numericText())
             Spacer()
             Menu {
-                Picker("排序", selection: filterBinding.sort) {
+                Picker("排序", selection: $filter.sort) {
                     ForEach(Sort.allCases, id: \.self) { Text($0.label).tag($0) }
                 }
                 if filter.sort == .random {
