@@ -59,6 +59,7 @@ struct MoreView: View {
                     NavigationLink {
                         BrowseView(mode: .details, filter: $detailsFilter)
                     } label: { row("作品详情", "info.circle", tint: .blue) }
+                    NavigationLink { WorthView() } label: { row("值得收藏", "heart", tint: HETheme.rose) }
                     NavigationLink { CreatorsView() } label: { row("创作者", "person.2", tint: .indigo) }
                     NavigationLink {
                         StatsDashboardView { shelf.openLibrary(with: $0) }

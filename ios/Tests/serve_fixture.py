@@ -1017,6 +1017,13 @@ def main(repo, frontend=None):
                     page_count=3,
                     created_at=datetime(2025, 1, 1) + timedelta(minutes=extra_idx),
                 ))
+            # Two eligible works, plus an unwatched video to catch a lost worth filter.
+            db.flush()
+            for media_id, days_ago in [(4, [4, 3, 2]), (2, [3, 3, 2, 2])]:
+                for index, offset in enumerate(days_ago):
+                    start = datetime.utcnow().replace(hour=index * 2, minute=0) - timedelta(days=offset)
+                    db.add(models.ViewingSession(user_id=admin.id, media_id=media_id, started_at=start,
+                                                 last_at=start + timedelta(minutes=1), active_ms=60000))
             seed_external_favorites(db, models, root)
             seed_x_import(db, models, root, picture)
             seed_pawchive(db, models, admin.id)

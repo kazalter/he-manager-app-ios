@@ -3,6 +3,46 @@ import XCTest
 final class LibraryJourneyTests: XCTestCase {
     private let endpoint = ProcessInfo.processInfo.environment["HE_FIXTURE_ENDPOINT"] ?? "http://127.0.0.1:18642"
 
+    @MainActor func testWorthBrowsing() async throws {
+        let app = try await startFixture()
+        switchTab("收藏", in: app)
+        let link = app.navigationBars.buttons["值得收藏"]
+        XCTAssertTrue(link.waitForExistence(timeout: 8))
+        link.tap()
+        let manga = app.buttons["media-4"]
+        let video = app.buttons["media-2"]
+        XCTAssertTrue(app.staticTexts["3 次 · 3 天"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["4 次 · 2 天"].exists)
+        XCTAssertTrue(manga.exists && video.exists)
+        XCTAssertFalse(app.buttons["media-5"].exists)
+        XCTAssertLessThan(manga.frame.minX, video.frame.minX)
+        keepScreenshot(app, name: "值得收藏")
+        app.buttons["视频"].firstMatch.tap()
+        XCTAssertTrue(video.waitForExistence(timeout: 5))
+        XCTAssertTrue(manga.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["media-5"].exists)
+        back(app)
+        switchTab("更多", in: app)
+        tapMoreRow("值得收藏", in: app)
+        let heart = app.buttons["worth-favorite-4"]
+        XCTAssertTrue(heart.waitForExistence(timeout: 8))
+        heart.tap()
+        XCTAssertTrue(manga.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(video.exists)
+        switchTab("收藏", in: app)
+        XCTAssertTrue(manga.waitForExistence(timeout: 8))
+        manga.press(forDuration: 0.8)
+        app.buttons["作品详情"].tap()
+        let favorite = app.buttons["favorite"]
+        XCTAssertTrue(favorite.waitForExistence(timeout: 8))
+        XCTAssertEqual(favorite.label, "取消收藏")
+        favorite.tap()
+        XCTAssertTrue(favorite.wait(for: \.label, toEqual: "加入收藏", timeout: 8))
+        back(app)
+        switchTab("更多", in: app)
+        XCTAssertTrue(heart.waitForExistence(timeout: 8))
+    }
+
     @MainActor func testPersonalPreferences() async throws {
         let app = try await startFixture()
         switchTab("更多", in: app)

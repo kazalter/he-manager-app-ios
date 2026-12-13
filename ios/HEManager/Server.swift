@@ -51,6 +51,10 @@ struct Media: Decodable, Identifiable, Equatable {
     let height: Int?
     let `extension`: String?
     let duplicateStatus: String?
+    struct ViewingStats: Decodable, Equatable {
+        let viewCount, watchDays: Int
+    }
+    let viewing: ViewingStats?
     let lastOpenedAt: String?
     let fileSize: Int64
     var kind: MediaKind? { MediaKind(rawValue: mediaType) }

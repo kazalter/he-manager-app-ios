@@ -98,7 +98,7 @@ final class Shelf: ObservableObject {
         let targetRevision = revision
         warmupTask = Task(priority: .utility) { [weak self] in
             guard let self else { return }
-            for kind in MediaKind.allCases {
+            for kind in baseFilter.availableKinds {
                 guard !Task.isCancelled else { return }
                 var kindFilter = baseFilter
                 kindFilter.kind = kind
@@ -308,8 +308,11 @@ struct Cover: View {
 
 enum Sort: String, CaseIterable {
     case date, opened, title, rating, random
+    case watchDays = "watch_days", viewCount = "view_count"
     var label: String {
-        switch self { case .date: "最近入库"; case .opened: "最近打开"; case .title: "标题"; case .rating: "评分"; case .random: "随机漫游" }
+        switch self { case .date: "最近入库"; case .opened: "最近打开"; case .title: "标题"; case .rating: "评分"; case .random: "随机漫游"
+        case .watchDays: "观看天数"; case .viewCount: "观看次数"
+        }
     }
 }
 
@@ -331,6 +334,9 @@ struct Filter: Equatable {
     var search = ""
     var kind: MediaKind?
     var sort = Sort.date
+    var worth = false
+
+    var availableKinds: [MediaKind] { worth ? [.video, .manga] : MediaKind.allCases }
 
     var advancedCount: Int {
         include.count
@@ -346,6 +352,7 @@ struct Filter: Equatable {
         clean.kind = kind
         clean.search = search
         clean.sort = sort
+        clean.worth = worth
         return clean
     }
 
@@ -355,6 +362,7 @@ struct Filter: Equatable {
         if viewing != .all { query.append(.init(name: "view_status", value: viewing.rawValue)) }
         let trimmedSearch = search.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedSearch.isEmpty { query.append(.init(name: "search", value: trimmedSearch)) }
+        if worth { query.append(.init(name: "worth", value: "1")) }
         if favorites { query.append(.init(name: "favorite", value: "true")) }
         query.append(.init(name: "is_missing", value: "false"))
         if !source.isEmpty { query.append(.init(name: "source_site", value: source)) }
@@ -422,6 +430,7 @@ private struct BrowseGalleryGrid: View {
     let columnCount: Int
     let wide: Bool
     let resolution: CoverResolution
+    let showViewing: Bool
     let onOpen: (Media) -> Void
     let onDetails: ((Media) -> Void)?
     let onPrefetchFrom: (Int) -> Void
@@ -433,17 +442,22 @@ private struct BrowseGalleryGrid: View {
     var body: some View {
         LazyVGrid(columns: gridColumns, spacing: list ? 8 : HETheme.Space.margin) {
             ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                Button { onOpen(item) } label: {
-                    GalleryTile(item: item, list: list, wide: wide, resolution: resolution)
-                        .equatable()
-                }
-                .buttonStyle(HETactileButtonStyle(scale: list ? 0.985 : 0.968))
-                .contextMenu {
-                    if let onDetails {
-                        Button("作品详情", systemImage: "info.circle") { onDetails(item) }
+                VStack(spacing: 0) {
+                    Button { onOpen(item) } label: {
+                        GalleryTile(item: item, list: list, wide: wide, resolution: resolution)
+                            .equatable()
+                    }
+                    .buttonStyle(HETactileButtonStyle(scale: list ? 0.985 : 0.968))
+                    .contextMenu {
+                        if let onDetails {
+                            Button("作品详情", systemImage: "info.circle") { onDetails(item) }
+                        }
+                    }
+                    .accessibilityIdentifier("media-\(item.id)")
+                    if showViewing, let stats = item.viewing {
+                        WorthActions(id: item.id, stats: stats)
                     }
                 }
-                .accessibilityIdentifier("media-\(item.id)")
                 .onAppear {
                     if index % max(1, columnCount) == 0 {
                         onPrefetchFrom(index)
@@ -455,9 +469,61 @@ private struct BrowseGalleryGrid: View {
     }
 }
 
+struct WorthView: View {
+    static let explanation = "累计看过至少 3 次，跨至少 2 天，尚未收藏。"
+    @State private var filter = Filter(sort: .watchDays, worth: true)
+
+    var body: some View {
+        BrowseView(mode: .worth, filter: $filter)
+    }
+}
+
+private struct WorthActions: View {
+    @EnvironmentObject private var shelf: Shelf
+    let id: Int
+    let stats: Media.ViewingStats
+    @State private var saving = false
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 0) { counts; Spacer(minLength: 0); favorite }
+            VStack(spacing: 0) { counts; favorite }
+        }
+    }
+
+    private var counts: some View {
+        Text("\(stats.viewCount) 次 · \(stats.watchDays) 天")
+            .monospacedDigit().font(.caption.weight(.medium)).foregroundStyle(.secondary)
+    }
+
+    private var favorite: some View {
+        Button {
+            saving = true
+            Task {
+                defer { saving = false }
+                do {
+                    _ = try await shelf.api.patch(id, ["favorite": true])
+                    HEHaptics.light()
+                    shelf.revision += 1
+                } catch { shelf.syncError = error.localizedDescription }
+            }
+        } label: {
+            Group {
+                if saving { ProgressView() }
+                else { Image(systemName: "heart").foregroundStyle(HETheme.rose) }
+            }
+            .frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(saving)
+        .accessibilityLabel("加入收藏")
+        .accessibilityIdentifier("worth-favorite-\(id)")
+    }
+}
+
 struct BrowseView: View {
     enum Mode: String {
-        case library = "媒体库", favorites = "收藏", details = "作品详情"
+        case library = "媒体库", favorites = "收藏", details = "作品详情", worth = "值得收藏"
     }
 
     let mode: Mode
@@ -492,6 +558,7 @@ struct BrowseView: View {
         case .library: shelf.activeTab == .library
         case .favorites: shelf.activeTab == .favorites
         case .details: shelf.activeTab == .more
+        case .worth: shelf.activeTab == .favorites || shelf.activeTab == .more
         }
     }
     private var feedContext: MediaFeedContext {
@@ -541,6 +608,11 @@ struct BrowseView: View {
                             spotlightSection(spotlight)
                         }
 
+                        if mode == .worth {
+                            Text(WorthView.explanation)
+                                .font(.footnote).foregroundStyle(.secondary)
+                                .padding(.horizontal)
+                        }
                         if mode != .library {
                             kindChipRow
                                 .padding(.horizontal)
@@ -578,6 +650,7 @@ struct BrowseView: View {
                                 columnCount: columnCount,
                                 wide: filter.kind == .video,
                                 resolution: tileResolution,
+                                showViewing: mode == .worth,
                                 onOpen: open,
                                 onDetails: mode == .details ? nil : { detailID = $0.id }
                             ) { startIndex in
@@ -589,6 +662,9 @@ struct BrowseView: View {
                             RetryView(message: error) { Task { await load(page: currentPage) } }
                         } else if busy && !refreshing && items.isEmpty {
                             skeletonGrid
+                        } else if !busy && items.isEmpty && mode == .worth && filter.kind == nil && filter.search.isEmpty && advancedCount == 0 {
+                            ContentUnavailableView("暂时没有值得收藏的作品", systemImage: "heart",
+                                                   description: Text("以后常看的视频和漫画会出现在这里。"))
                         } else if !busy && items.isEmpty {
                             ContentUnavailableView(
                                 favorites && filter == Filter() ? "还没有收藏" : "没有找到作品",
@@ -621,6 +697,9 @@ struct BrowseView: View {
             .navigationTitle(heading).navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if favorites {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        NavigationLink("值得收藏") { WorthView() }
+                    }
                     ToolbarItem(placement: .principal) {
                         HStack(spacing: 7) {
                             Image("Brand").resizable().frame(width: 24, height: 24).clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous)).accessibilityHidden(true)
@@ -758,7 +837,7 @@ struct BrowseView: View {
     private var kindChipRow: some View {
         HStack(spacing: 5) {
             kindChip(nil)
-            ForEach(MediaKind.allCases, id: \.self) { kindChip($0) }
+            ForEach(filter.availableKinds, id: \.self) { kindChip($0) }
         }
         .padding(4)
         .background(HETheme.card, in: Capsule())
@@ -795,7 +874,8 @@ struct BrowseView: View {
         HEHaptics.selection()
         var nextFilter = filter
         nextFilter.kind = kind
-        if let cached = shelf.cachedBrowsePage(favorites: favorites, filter: nextFilter, seed: seed) {
+        if let cached = shelf.cachedBrowsePage(favorites: favorites, filter: nextFilter, seed: seed),
+           cached.revision == shelf.revision {
             // Synchronous swap from pre-warmed memory cache with zero opacity fade-to-black dip.
             currentPage = 1
             items = cached.items
