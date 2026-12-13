@@ -120,6 +120,12 @@ struct StatsDashboardView: View {
 
     var body: some View {
         List {
+            NavigationLink {
+                PersonalPreferencesView(onOpenLibrary: onOpenLibrary)
+            } label: {
+                Label("个人偏好", systemImage: "chart.bar.xaxis")
+            }
+            .accessibilityIdentifier("stats-preferences")
             if let message {
                 RetryView(message: message) { reload += 1 }
             }

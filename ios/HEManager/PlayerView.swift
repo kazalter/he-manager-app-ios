@@ -128,6 +128,24 @@ final class Playback: ObservableObject {
     private var videoURL: URL?
     private var prefix: Double = 0
     private var periodic: Any?
+    private var viewing: ViewingTracker?
+    private var viewingTimer: Task<Void, Never>?
+    private var lastRate = 1.0
+
+    func suspendViewing() { viewing?.interrupt() }
+
+    private func sampleViewing(final: Bool = false) {
+        guard let viewing else { return }
+        guard pageActive, active, pendingSeek == nil, UIApplication.shared.applicationState == .active,
+              final || player.timeControlStatus == .playing else {
+            viewing.interrupt()
+            return
+        }
+        let speed = Double(player.rate)
+        if speed > 0 { lastRate = speed }
+        viewing.video(seconds: elapsed, length: duration, rate: lastRate)
+    }
+
     private var playerEvents = Set<AnyCancellable>()
     private var sessionEvents = Set<AnyCancellable>()
     private var generation = UUID()
@@ -189,6 +207,7 @@ final class Playback: ObservableObject {
     func setPageActive(_ isActive: Bool) {
         pageActive = isActive
         if !isActive {
+            suspendViewing()
             wantsPlayback = false
             resumeAfterInterruption = false
             player.pause()
@@ -204,6 +223,16 @@ final class Playback: ObservableObject {
         stop()
         self.media = media
         self.shelf = shelf
+        if media.kind == .video {
+            viewing = ViewingTracker(api: shelf.api, id: media.id, manga: false)
+            viewingTimer = Task { [weak self] in
+                while !Task.isCancelled {
+                    guard self != nil else { return }
+                    self?.sampleViewing()
+                    try? await Task.sleep(for: .milliseconds(250))
+                }
+            }
+        }
         tracks = []
         durations = []
         selected = 0
@@ -391,6 +420,7 @@ final class Playback: ObservableObject {
         let target = duration > 0 ? min(duration, max(0, seconds)) : max(0, seconds)
         let request = generation
         let id = UUID()
+        suspendViewing()
         pendingSeek = (id, target)
         completed = false
         Task {
@@ -429,6 +459,10 @@ final class Playback: ObservableObject {
     }
 
     func stop() {
+        viewingTimer?.cancel()
+        viewingTimer = nil
+        suspendViewing()
+        viewing = nil
         player.pause()
         save(force: true)
         generation = UUID()
@@ -535,6 +569,8 @@ final class Playback: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] state in
                 guard let self, self.generation == request else { return }
+                if state == .paused { self.sampleViewing(final: true) }
+                self.sampleViewing()
                 self.isPaused = state == .paused
                 self.isBuffering = state == .waitingToPlayAtSpecifiedRate && self.active && !self.loading
                 if state == .paused {
@@ -554,6 +590,7 @@ final class Playback: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 guard let self, self.generation == request, self.pendingSeek == nil else { return }
+                self.suspendViewing()
                 if self.completed, self.duration > 0, self.elapsed < self.duration - 0.2 {
                     self.completed = false
                 }
@@ -564,6 +601,8 @@ final class Playback: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 guard let self, self.generation == request else { return }
+                self.sampleViewing(final: true)
+                self.suspendViewing()
                 if self.kind == .video, !self.pauseAtEndOnce, self.videoPlaybackOrder == .loopOne,
                    self.wantsPlayback, self.pageActive, !self.interrupted {
                     self.seek(to: 0, autoPlay: true)
@@ -889,7 +928,10 @@ struct PlayerView: View {
                     }
                 }
                 .onChange(of: phase) { _, value in
-                    if value != .active { videoPlayback.save(force: true, enteringBackground: value == .background) }
+                    if value != .active {
+                        videoPlayback.suspendViewing()
+                        videoPlayback.save(force: true, enteringBackground: value == .background)
+                    }
                 }
                 .onDisappear { videoPlayback.stop() }
             }

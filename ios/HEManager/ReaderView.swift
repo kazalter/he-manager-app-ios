@@ -23,6 +23,8 @@ struct ReaderView: View {
     @AppStorage("readAsStrip") private var strip = false
     @AppStorage("readRightToLeft") private var rightToLeft = false
     @StateObject private var images = PageImages()
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var viewing: ViewingTracker?
     @State private var dimensions: [[Int]?] = []
     @State private var jump = 0
     @State private var jumpRevision = 0
@@ -77,6 +79,8 @@ struct ReaderView: View {
                     bottomPullPrompt: nextBookTitle.map { "继续上拉阅读下一部：\($0)" },
                     bottomPullReadyPrompt: nextBookTitle.map { "松手切换下一部：\($0)" },
                     onPage: { current in page = current },
+                    onDisplayedPage: { images.stripPage = $0 },
+                    onReadingInteraction: { viewing?.interact() },
                     onTapChrome: toggleChrome,
                     onPullBottomTrigger: nextBookTitle != nil ? { onStepBook?(1) } : nil
                 )
@@ -155,8 +159,22 @@ struct ReaderView: View {
             }
         }
         .task(id: revision) { await loadBook() }
+        .task(id: scenePhase) {
+            guard isBook, scenePhase == .active else { return }
+            if viewing == nil { viewing = ViewingTracker(api: shelf.api, id: media.id, manga: true) }
+            while !Task.isCancelled {
+                let loaded = stripActive ? images.stripPage : images.pagerPage
+                viewing?.page(loaded == page && !showingPageInput && bookProblem == nil ? page : nil, count: count ?? 0)
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { viewing?.interrupt() }
+        }
+        .simultaneousGesture(DragGesture(minimumDistance: 4).onChanged { _ in viewing?.interact() })
         .task(id: "\(count ?? -1)/\(retry)") { await loadImage() }
         .onDisappear {
+            viewing?.interrupt()
             images.cancelLoads()
             onZoomChange?(false)
         }
@@ -719,6 +737,8 @@ struct ReaderPageBar: View {
 
 @MainActor
 private final class PageImages: ObservableObject {
+    var stripPage: Int?
+    var pagerPage: Int?
     private let cache = NSCache<NSNumber, UIImage>()
     private var loads: [Int: (id: UUID, task: Task<UIImage, Error>)] = [:]
 
@@ -826,7 +846,14 @@ private struct BookPage: View {
         }
         .ignoresSafeArea()
         // Hand the bitmap back to the bounded cache when the page leaves the screen.
-        .onDisappear { loaded = nil }
+        .onChange(of: isCurrent && image != nil, initial: true) { _, displayed in
+            if displayed { images.pagerPage = index }
+            else if images.pagerPage == index { images.pagerPage = nil }
+        }
+        .onDisappear {
+            if images.pagerPage == index { images.pagerPage = nil }
+            loaded = nil
+        }
         .task(id: retry) {
             guard image == nil else { return }
             problem = nil

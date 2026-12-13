@@ -22,6 +22,8 @@ struct ComicStrip: UIViewRepresentable {
     var bottomLoadingPrompt: String? = nil
     var bottomExhaustedPrompt: String? = nil
     let onPage: (Int) -> Void
+    var onDisplayedPage: ((Int?) -> Void)? = nil
+    var onReadingInteraction: (() -> Void)? = nil
     var onTapChrome: (() -> Void)? = nil
     var onNearEnd: (() -> Void)? = nil
     var onPullBottomTrigger: (() -> Void)? = nil
@@ -31,6 +33,8 @@ struct ComicStrip: UIViewRepresentable {
         let view = StripScroll()
         view.jumpRevision = jumpRevision
         view.onPage = onPage
+        view.onDisplayedPage = onDisplayedPage
+        view.onReadingInteraction = onReadingInteraction
         view.onTapChrome = onTapChrome
         view.onNearEnd = onNearEnd
         view.onPullBottomTrigger = onPullBottomTrigger
@@ -49,6 +53,8 @@ struct ComicStrip: UIViewRepresentable {
 
     func updateUIView(_ view: StripScroll, context: Context) {
         view.onPage = onPage
+        view.onDisplayedPage = onDisplayedPage
+        view.onReadingInteraction = onReadingInteraction
         view.onTapChrome = onTapChrome
         view.onNearEnd = onNearEnd
         view.onPullBottomTrigger = onPullBottomTrigger
@@ -134,6 +140,8 @@ final class StripScroll: UIScrollView, UIScrollViewDelegate, UIGestureRecognizer
 
     var jumpRevision = 0
     var onPage: ((Int) -> Void)?
+    var onDisplayedPage: ((Int?) -> Void)?
+    var onReadingInteraction: (() -> Void)?
     var onTapChrome: (() -> Void)?
     var onNearEnd: (() -> Void)?
     var onPullBottomTrigger: (() -> Void)?
@@ -507,6 +515,7 @@ final class StripScroll: UIScrollView, UIScrollViewDelegate, UIGestureRecognizer
                 self?.onNearEnd?()
             }
         }
+        onDisplayedPage?(tiles[focus]?.picture.image == nil ? nil : focus)
         if focus != reported {
             reported = focus
             // updateUIView can jump here, so publish after SwiftUI finishes its update.
@@ -605,6 +614,8 @@ final class StripScroll: UIScrollView, UIScrollViewDelegate, UIGestureRecognizer
         zoomAnimationToken = nil
         animatingZoom = false
         onPage = nil
+        onDisplayedPage = nil
+        onReadingInteraction = nil
         onTapChrome = nil
         onNearEnd = nil
         onPullBottomTrigger = nil
@@ -613,6 +624,7 @@ final class StripScroll: UIScrollView, UIScrollViewDelegate, UIGestureRecognizer
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { paper }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        if isDragging || isDecelerating { onReadingInteraction?() }
         render()
         evaluateBottomPull()
     }

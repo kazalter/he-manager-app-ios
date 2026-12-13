@@ -3,6 +3,23 @@ import XCTest
 final class LibraryJourneyTests: XCTestCase {
     private let endpoint = ProcessInfo.processInfo.environment["HE_FIXTURE_ENDPOINT"] ?? "http://127.0.0.1:18642"
 
+    @MainActor func testPersonalPreferences() async throws {
+        let app = try await startFixture()
+        switchTab("更多", in: app)
+        tapMoreRow("数据看板", in: app)
+        let preferences = element("stats-preferences", in: app)
+        XCTAssertTrue(preferences.waitForExistence(timeout: 10))
+        preferences.tap()
+        XCTAssertTrue(element("personal-preferences", in: app).waitForExistence(timeout: 8))
+        for range in ["7 天", "90 天", "30 天"] {
+            let button = app.segmentedControls.buttons[range].firstMatch
+            XCTAssertTrue(button.waitForExistence(timeout: 5))
+            button.tap()
+            XCTAssertTrue(app.staticTexts["有效观看"].waitForExistence(timeout: 8))
+        }
+        keepScreenshot(app, name: "个人偏好")
+    }
+
     @MainActor func testLibraryMediaKindSwitcher() async throws {
         let app = try await startFixture()
         switchTab("媒体库", in: app)
