@@ -523,7 +523,7 @@ private struct WorthActions: View {
 
 struct BrowseView: View {
     enum Mode: String {
-        case library = "媒体库", favorites = "收藏", details = "作品详情", worth = "值得收藏"
+        case library = "媒体库", favorites = "收藏", details = "作品详情", worth = "推荐收藏"
     }
 
     let mode: Mode
@@ -663,7 +663,7 @@ struct BrowseView: View {
                         } else if busy && !refreshing && items.isEmpty {
                             skeletonGrid
                         } else if !busy && items.isEmpty && mode == .worth && filter.kind == nil && filter.search.isEmpty && advancedCount == 0 {
-                            ContentUnavailableView("暂时没有值得收藏的作品", systemImage: "heart",
+                            ContentUnavailableView("暂时没有推荐收藏的作品", systemImage: "heart",
                                                    description: Text("以后常看的视频和漫画会出现在这里。"))
                         } else if !busy && items.isEmpty {
                             ContentUnavailableView(
@@ -698,7 +698,7 @@ struct BrowseView: View {
             .toolbar {
                 if favorites {
                     ToolbarItem(placement: .topBarTrailing) {
-                        NavigationLink("值得收藏") { WorthView() }
+                        NavigationLink("推荐收藏") { WorthView() }
                     }
                     ToolbarItem(placement: .principal) {
                         HStack(spacing: 7) {

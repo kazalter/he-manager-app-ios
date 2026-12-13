@@ -6,7 +6,7 @@ final class LibraryJourneyTests: XCTestCase {
     @MainActor func testWorthBrowsing() async throws {
         let app = try await startFixture()
         switchTab("收藏", in: app)
-        let link = app.navigationBars.buttons["值得收藏"]
+        let link = app.navigationBars.buttons["推荐收藏"]
         XCTAssertTrue(link.waitForExistence(timeout: 8))
         link.tap()
         let manga = app.buttons["media-4"]
@@ -16,14 +16,14 @@ final class LibraryJourneyTests: XCTestCase {
         XCTAssertTrue(manga.exists && video.exists)
         XCTAssertFalse(app.buttons["media-5"].exists)
         XCTAssertLessThan(manga.frame.minX, video.frame.minX)
-        keepScreenshot(app, name: "值得收藏")
+        keepScreenshot(app, name: "推荐收藏")
         app.buttons["视频"].firstMatch.tap()
         XCTAssertTrue(video.waitForExistence(timeout: 5))
         XCTAssertTrue(manga.waitForNonExistence(timeout: 5))
         XCTAssertFalse(app.buttons["media-5"].exists)
         back(app)
         switchTab("更多", in: app)
-        tapMoreRow("值得收藏", in: app)
+        tapMoreRow("推荐收藏", in: app)
         let heart = app.buttons["worth-favorite-4"]
         XCTAssertTrue(heart.waitForExistence(timeout: 8))
         heart.tap()

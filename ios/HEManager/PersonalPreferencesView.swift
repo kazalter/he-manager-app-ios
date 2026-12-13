@@ -59,7 +59,7 @@ struct PersonalPreferencesView: View {
                 topics("偏好标签", data.tags, isTag: true)
                 topics("常看作者", data.authors, isTag: false)
                 ranking("反复观看", data.repeatWorks, note: "近 \(days) 天至少看过 2 次")
-                ranking("值得收藏", data.worth, note: WorthView.explanation, showWorthLink: true)
+                ranking("推荐收藏", data.worth, note: WorthView.explanation, showWorthLink: true)
                 ranking("长期闲置", data.idle, note: "入库满 90 天，近 90 天无有效观看 · \(data.idleCount) 部 · \(size(data.idleBytes))", idle: true)
                 Text("仅统计视频和漫画。启用前的观看无法补录，闲置作品仅供参考。")
                     .font(.footnote).foregroundStyle(.secondary)
@@ -194,7 +194,7 @@ struct PersonalPreferencesView: View {
                         "\(row.viewCount ?? 0) 次 · \(row.watchDays ?? 0) 天 · \(duration(row.totalSeconds ?? 0))")
             }
             if showWorthLink {
-                NavigationLink("查看全部值得收藏的作品") { WorthView() }
+                NavigationLink("查看全部推荐收藏的作品") { WorthView() }
             }
         } header: { Text(title) } footer: { Text(note) }
     }
