@@ -380,30 +380,33 @@ struct Filter: Equatable {
 
 private struct MediaKindTabBar: UIViewRepresentable {
     @Binding var selection: MediaKind?
-    private static let kinds: [MediaKind?] = [nil] + MediaKind.allCases.map(Optional.some)
+    let kinds: [MediaKind?]
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(selection: $selection)
+        Coordinator(selection: $selection, kinds: kinds)
     }
 
     func makeUIView(context: Context) -> UITabBar {
         let bar = UITabBar()
         bar.delegate = context.coordinator
+        bar.itemPositioning = .fill
         bar.tintColor = UIColor(.heAccent)
         bar.accessibilityIdentifier = "library-media-kind"
-        bar.items = Self.kinds.enumerated().map { index, kind in
-            UITabBarItem(
-                title: kind?.label ?? "全部",
+        bar.items = kinds.enumerated().map { index, kind in
+            let item = UITabBarItem(
+                title: nil,
                 image: UIImage(systemName: kind?.icon ?? "rectangle.stack"),
                 tag: index
             )
+            item.accessibilityLabel = kind?.label ?? "全部"
+            return item
         }
         return bar
     }
 
     func updateUIView(_ bar: UITabBar, context: Context) {
         context.coordinator.selection = $selection
-        let item = bar.items?.first { Self.kinds[$0.tag] == selection }
+        let item = bar.items?.first { kinds[$0.tag] == selection }
         if bar.selectedItem !== item {
             bar.selectedItem = item
         }
@@ -411,13 +414,15 @@ private struct MediaKindTabBar: UIViewRepresentable {
 
     final class Coordinator: NSObject, UITabBarDelegate {
         var selection: Binding<MediaKind?>
+        let kinds: [MediaKind?]
 
-        init(selection: Binding<MediaKind?>) {
+        init(selection: Binding<MediaKind?>, kinds: [MediaKind?]) {
+            self.kinds = kinds
             self.selection = selection
         }
 
         func tabBar(_ tabBar: UITabBar, didSelect item: UITabBarItem) {
-            selection.wrappedValue = MediaKindTabBar.kinds[item.tag]
+            selection.wrappedValue = kinds[item.tag]
         }
     }
 }
@@ -549,7 +554,6 @@ struct BrowseView: View {
     @State private var resumeIndex = 0
     @State private var loadedFilter: Filter?
     @State private var loadedRevision = -1
-    @Namespace private var kindChipNamespace
     @Environment(\.horizontalSizeClass) private var sizeClass
     private var heading: String { mode.rawValue }
     private var favorites: Bool { mode == .favorites }
@@ -599,11 +603,9 @@ struct BrowseView: View {
             ScrollViewReader { scrollProxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: HETheme.Space.stack) {
-                        Color.clear.frame(height: 0).id("browse-top")
-                        if mode == .library {
-                            mediaKindSwitcher
-                                .padding(.horizontal)
-                        }
+                        mediaKindSwitcher
+                            .padding(.top, 4)
+                            .id("browse-top")
                         if let spotlight {
                             spotlightSection(spotlight)
                         }
@@ -613,12 +615,6 @@ struct BrowseView: View {
                                 .font(.footnote).foregroundStyle(.secondary)
                                 .padding(.horizontal)
                         }
-                        if mode != .library {
-                            kindChipRow
-                                .padding(.horizontal)
-                                .animation(HETheme.Motion.snappy, value: filter.kind)
-                        }
-
                         controlsRow(scrollProxy: scrollProxy)
                             .padding(.horizontal)
                             .zIndex(2)
@@ -819,54 +815,29 @@ struct BrowseView: View {
     @ViewBuilder private var mediaKindSwitcher: some View {
         let selection = Binding(get: { filter.kind }, set: selectMediaKind)
         if #available(iOS 26.0, *) {
-            MediaKindTabBar(selection: selection)
-                .frame(height: 64)
+            // UIKit keeps the glass at its intrinsic height even in a shorter frame.
+            // Scale uniformly and compensate the width so the icons stay proportional.
+            let scale: CGFloat = 0.8
+            GeometryReader { proxy in
+                MediaKindTabBar(selection: selection, kinds: [nil] + filter.availableKinds.map(Optional.some))
+                    .id(filter.worth)
+                    .frame(width: proxy.size.width / scale, height: 64)
+                    .scaleEffect(scale, anchor: .topLeading)
+                    .offset(y: 6)
+            }
+            .frame(height: 64 * scale)
         } else {
             Picker("媒体类型", selection: selection) {
                 Text("全部").tag(nil as MediaKind?)
-                ForEach(MediaKind.allCases, id: \.self) { kind in
+                ForEach(filter.availableKinds, id: \.self) { kind in
                     Text(kind.label).tag(kind as MediaKind?)
                 }
             }
             .pickerStyle(.segmented)
             .controlSize(.large)
+            .padding(.horizontal)
             .accessibilityIdentifier("library-media-kind")
         }
-    }
-
-    private var kindChipRow: some View {
-        HStack(spacing: 5) {
-            kindChip(nil)
-            ForEach(filter.availableKinds, id: \.self) { kindChip($0) }
-        }
-        .padding(4)
-        .background(HETheme.card, in: Capsule())
-        .overlay(Capsule().strokeBorder(HETheme.border, lineWidth: 0.5))
-    }
-
-    private func kindChip(_ kind: MediaKind?) -> some View {
-        let active = filter.kind == kind
-        return Button {
-            selectMediaKind(kind)
-        } label: {
-            Text(kind?.label ?? "全部")
-                .font(.subheadline.weight(active ? .semibold : .medium))
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
-                .foregroundStyle(active ? HETheme.onAccent : Color.primary)
-                .frame(maxWidth: .infinity)
-                .frame(height: 34)
-                .background {
-                    if active {
-                        Capsule()
-                            .fill(HETheme.accentGradient)
-                            .overlay(Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.5))
-                            .matchedGeometryEffect(id: "activeKindChip", in: kindChipNamespace)
-                    }
-                }
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     private func selectMediaKind(_ kind: MediaKind?) {

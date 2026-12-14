@@ -1134,6 +1134,7 @@ private struct VideoPlayerDeck: View {
     let onFavoriteChanged: ((Bool) -> Void)?
     let retry: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var shelf: Shelf
     @ObservedObject private var orientation = OrientationLock.shared
     @Environment(\.dismiss) private var dismiss
@@ -1235,9 +1236,19 @@ private struct VideoPlayerDeck: View {
 
     var body: some View {
         ZStack {
-            // Transparent: the immersive stage paints the black backdrop and fades it while the
-            // video is pulled down, so only the picture itself travels with the finger.
-            Color.clear
+            // Only tint the letterbox behind the picture, without decoding another video frame.
+            if isActive, aspectMode == .fit, showControls || isSpeedBoosting,
+               let name = source.libraryMedia?.coverPath,
+               let cover = shelf.coverPipeline.cachedImage(for: name, resolution: .thumb) {
+                Color.clear
+                    .overlay { Image(uiImage: cover).resizable().scaledToFill() }
+                    .clipped()
+                    .blur(radius: 56)
+                    .opacity(0.3)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .transition(.opacity)
+            }
 
             VideoSurface(
                 player: playback.player,
@@ -1287,18 +1298,10 @@ private struct VideoPlayerDeck: View {
             // Top floating status pills (Speed Boost / Brightness-Volume HUD / Toast)
             VStack {
                 if isSpeedBoosting {
-                    HStack(spacing: 7) {
-                        Image(systemName: "forward.fill")
-                            .font(.caption.weight(.bold))
-                            .symbolEffect(.pulse, value: isSpeedBoosting)
-                        Text("2× 倍速播放中")
-                            .font(.caption.weight(.semibold))
-                    }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 15)
-                    .padding(.vertical, 9)
-                    .background(HECinemaGlass.capsuleBackground(tinted: true))
-                    .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                    PlaybackSpeedHUD()
+                        .transition(reduceMotion ? .opacity : .opacity
+                            .combined(with: .offset(y: -10))
+                            .combined(with: .scale(scale: 0.82, anchor: .top)))
                 } else if let adjustmentHUD {
                     PlayerAdjustmentHUD(kind: adjustmentHUD.kind, value: adjustmentHUD.value)
                         .transition(.opacity.combined(with: .scale(scale: 0.94)))
@@ -1741,18 +1744,7 @@ private struct VideoPlayerDeck: View {
 
     private var centerTransport: some View {
         HStack(spacing: orientation.isLandscape ? 42 : 28) {
-            Button {
-                HEHaptics.light()
-                handleDoubleTapSeek(-Double(clampedSeekStep))
-            } label: {
-                Image(systemName: "gobackward.\(clampedSeekStep)")
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 48, height: 48)
-                    .background(HECinemaGlass.circleBackground())
-            }
-            .buttonStyle(HETactileButtonStyle(scale: 0.90))
-            .accessibilityLabel("快退 \(clampedSeekStep) 秒")
+            seekButton(.backward)
 
             Button {
                 HEHaptics.medium()
@@ -1768,26 +1760,36 @@ private struct VideoPlayerDeck: View {
                     .foregroundStyle(.white)
                     .contentTransition(.symbolEffect(.replace))
                     .offset(x: playback.isPaused ? 2 : 0)
-                    .frame(width: 64, height: 64)
+                    .frame(width: 68, height: 68)
                     .background(HECinemaGlass.circleBackground())
                     .shadow(color: .black.opacity(0.28), radius: 14, y: 4)
             }
             .buttonStyle(HETactileButtonStyle(scale: 0.90))
             .accessibilityLabel(playback.isPaused ? "播放" : "暂停")
 
-            Button {
-                HEHaptics.light()
-                handleDoubleTapSeek(Double(clampedSeekStep))
-            } label: {
-                Image(systemName: "goforward.\(clampedSeekStep)")
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 48, height: 48)
-                    .background(HECinemaGlass.circleBackground())
-            }
-            .buttonStyle(HETactileButtonStyle(scale: 0.90))
-            .accessibilityLabel("快进 \(clampedSeekStep) 秒")
+            seekButton(.forward)
         }
+    }
+
+    private func seekButton(_ direction: SeekDirection) -> some View {
+        let backward = direction == .backward
+        return Button {
+            handleDoubleTapSeek(Double(backward ? -clampedSeekStep : clampedSeekStep))
+        } label: {
+            ZStack {
+                if let seekIndicator, seekIndicator.direction == direction {
+                    seekLabel(seekIndicator, compact: true)
+                } else {
+                    Image(systemName: "\(backward ? "gobackward" : "goforward").\(clampedSeekStep)")
+                        .font(.system(size: 20, weight: .semibold))
+                }
+            }
+            .foregroundStyle(.white)
+            .frame(width: 52, height: 52)
+            .background(HECinemaGlass.circleBackground())
+        }
+        .buttonStyle(HETactileButtonStyle(scale: 0.90))
+        .accessibilityLabel("\(backward ? "快退" : "快进") \(clampedSeekStep) 秒")
     }
 
     // MARK: - Bottom Overlay
@@ -1832,9 +1834,10 @@ private struct VideoPlayerDeck: View {
                         Text("\(Int(position).clockTime) / \(rightText)")
                             .font(.caption.weight(.semibold).monospacedDigit())
                             .foregroundStyle(.white.opacity(0.95))
-                            .padding(.horizontal, 11)
-                            .frame(height: 36)
-                            .background(HECinemaGlass.capsuleBackground())
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(HETactileButtonStyle(scale: 0.96))
                     .accessibilityLabel("播放时间")
@@ -1969,7 +1972,7 @@ private struct VideoPlayerDeck: View {
                         .accessibilityLabel(orientation.isLandscape ? "退出横屏" : "横屏全屏")
                     }
                     .padding(.horizontal, 5)
-                    .frame(height: 38)
+                    .frame(height: 42)
                     .background(HECinemaGlass.capsuleBackground())
                 }
             }
@@ -1990,43 +1993,43 @@ private struct VideoPlayerDeck: View {
 
     // MARK: - Seek Feedback Overlay
 
-    private var seekFeedbackOverlay: some View {
-        HStack {
-            Group {
-                if let seekIndicator, seekIndicator.direction == .backward {
-                    seekBadge(icon: "gobackward.\(clampedSeekStep)", text: "-\(seekIndicator.seconds) 秒")
+    @ViewBuilder private var seekFeedbackOverlay: some View {
+        // With controls visible the same cue lives inside the tapped button.
+        if let seekIndicator, !showControls, !isLocked, !showPlaylist {
+            let backward = seekIndicator.direction == .backward
+            GeometryReader { proxy in
+                let sideWidth = proxy.size.width * 0.36
+                ZStack {
+                    RadialGradient(colors: [.black.opacity(0.48), .clear],
+                                   center: backward ? .leading : .trailing,
+                                   startRadius: 0, endRadius: sideWidth)
+                    seekLabel(seekIndicator, compact: false)
+                        .shadow(color: .black.opacity(0.65), radius: 4, y: 1)
                 }
+                .frame(width: sideWidth)
+                .frame(maxWidth: .infinity, alignment: backward ? .leading : .trailing)
             }
-            .frame(maxWidth: .infinity)
-
-            Spacer()
-                .frame(maxWidth: .infinity)
-
-            Group {
-                if let seekIndicator, seekIndicator.direction == .forward {
-                    seekBadge(icon: "goforward.\(clampedSeekStep)", text: "+\(seekIndicator.seconds) 秒")
-                }
-            }
-            .frame(maxWidth: .infinity)
+            .allowsHitTesting(false)
+            .transition(.opacity)
         }
-        .padding(.leading, safeInsets.leading + 16)
-        .padding(.trailing, safeInsets.trailing + 16)
-        .allowsHitTesting(false)
     }
 
-    private func seekBadge(icon: String, text: String) -> some View {
-        VStack(spacing: 5) {
-            Image(systemName: icon)
-                .font(.system(size: 24, weight: .semibold))
-            Text(text)
-                .font(.caption.weight(.bold).monospacedDigit())
-                .contentTransition(.numericText())
+    private func seekLabel(_ feedback: SeekFeedback, compact: Bool) -> some View {
+        let backward = feedback.direction == .backward
+        return VStack(spacing: compact ? 2 : 6) {
+            PlaybackChevrons(backward: backward)
+                .font(.system(size: compact ? 10 : 18, weight: .heavy))
+                .id(feedback.id)
+            Text("\(backward ? "−" : "+")\(feedback.seconds) 秒")
+                .font(.system(size: compact ? 11 : 16, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .contentTransition(reduceMotion ? .opacity : .numericText())
         }
         .foregroundStyle(.white)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .background(HECinemaGlass.panelBackground(cornerRadius: 18))
-        .transition(.opacity.combined(with: .scale(scale: 0.88)))
+        .frame(maxWidth: compact ? 44 : nil)
+        .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.8)))
     }
 
     // MARK: - Actions & Gestures
@@ -2092,14 +2095,16 @@ private struct VideoPlayerDeck: View {
     }
 
     private func handleLongPressChanged(_ pressing: Bool) {
-        guard !isLocked, !showPlaylist else { return }
-        if pressing {
-            guard !playback.loading, playback.problem == nil, !playback.isPaused else { return }
-            HEHaptics.medium()
-            playback.setTemporarySpeedBoost(true)
-            withAnimation(HETheme.Motion.quick) { isSpeedBoosting = true }
-        } else {
+        guard pressing else {
             endSpeedBoost()
+            return
+        }
+        guard isActive, !isLocked, !showPlaylist, !playback.loading,
+              playback.problem == nil, !playback.isPaused else { return }
+        HEHaptics.medium()
+        playback.setTemporarySpeedBoost(true)
+        withAnimation(reduceMotion ? HETheme.Motion.quick : HETheme.Motion.bouncy) {
+            isSpeedBoosting = true
         }
     }
 
@@ -2129,6 +2134,7 @@ private struct VideoPlayerDeck: View {
 
     private func toggleLock() {
         HEHaptics.medium()
+        endSpeedBoost()
         let next = !isLocked
         withAnimation(HETheme.Motion.snappy) {
             isLocked = next
@@ -2242,7 +2248,7 @@ private struct VideoPlayerDeck: View {
             accumulated = step
         }
         let feedback = SeekFeedback(direction: direction, seconds: accumulated)
-        withAnimation(.easeOut(duration: 0.12)) {
+        withAnimation(reduceMotion ? HETheme.Motion.quick : HETheme.Motion.snappy) {
             seekIndicator = feedback
         }
         seekFeedbackTask = Task {
@@ -2319,8 +2325,8 @@ private struct VideoScrubber: View {
         GeometryReader { proxy in
             let width = max(1, proxy.size.width)
             let active = dragging || isScrubbing
-            let trackHeight: CGFloat = active ? 7 : 4
-            let knobSize: CGFloat = active ? 18 : 12
+            let trackHeight: CGFloat = active ? 9 : 5
+            let knobSize: CGFloat = active ? 18 : trackHeight
             let fillWidth = width * progress
             let bufferedWidth = width * bufferedProgress
             let knobOffset = min(max(0, fillWidth - knobSize / 2), max(0, width - knobSize))
@@ -2337,7 +2343,7 @@ private struct VideoScrubber: View {
                 Capsule()
                     .fill(
                         LinearGradient(
-                            colors: [HETheme.accentFill, Color.white],
+                            colors: [Color.heAccent, Color.white],
                             startPoint: .leading,
                             endPoint: .trailing
                         )

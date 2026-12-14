@@ -77,6 +77,58 @@ struct EmbeddedMediaOption: Identifiable, Equatable {
     let optionIndex: Int?
 }
 
+// MARK: - Playback gestures
+
+/// Only mounted during a seek or a speed boost. The highlight travels in playback order.
+struct PlaybackChevrons: View {
+    var backward = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        if reduceMotion {
+            arrows(active: nil)
+        } else {
+            PhaseAnimator([0, 1, 2, 3]) { phase in
+                arrows(active: phase)
+            } animation: { _ in
+                .easeInOut(duration: 0.15)
+            }
+        }
+    }
+
+    private func arrows(active: Int?) -> some View {
+        HStack(spacing: -1) {
+            ForEach(0..<3) { index in
+                let lit = active == nil || active == index
+                Image(systemName: "chevron.right")
+                    .opacity(lit ? 1 : 0.42)
+                    .scaleEffect(lit ? 1.12 : 0.92)
+            }
+        }
+        .environment(\.layoutDirection, .leftToRight)
+        .scaleEffect(x: backward ? -1 : 1)
+        .accessibilityHidden(true)
+    }
+}
+
+struct PlaybackSpeedHUD: View {
+    var body: some View {
+        HStack(spacing: 9) {
+            PlaybackChevrons()
+                .font(.system(size: 12, weight: .heavy))
+            Text("2×")
+                .font(.system(.headline, design: .rounded, weight: .bold))
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 17)
+        .frame(minHeight: 38)
+        .background(HECinemaGlass.capsuleBackground())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("2 倍速播放中")
+        .accessibilityIdentifier("video-speed-boost")
+    }
+}
+
 // MARK: - Gesture HUD (Brightness / Volume)
 
 enum PlayerAdjustmentKind: Equatable {

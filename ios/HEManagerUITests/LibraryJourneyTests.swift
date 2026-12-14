@@ -3,9 +3,25 @@ import XCTest
 final class LibraryJourneyTests: XCTestCase {
     private let endpoint = ProcessInfo.processInfo.environment["HE_FIXTURE_ENDPOINT"] ?? "http://127.0.0.1:18642"
 
+    @MainActor private func mediaKindSwitcher(in app: XCUIApplication) -> XCUIElement {
+        if #available(iOS 26.0, *) {
+            app.tabBars["library-media-kind"]
+        } else {
+            app.segmentedControls["library-media-kind"]
+        }
+    }
+
     @MainActor func testWorthBrowsing() async throws {
         let app = try await startFixture()
         switchTab("收藏", in: app)
+        let switcher = mediaKindSwitcher(in: app)
+        XCTAssertTrue(switcher.waitForExistence(timeout: 5))
+        XCTAssertEqual(switcher.buttons.count, 5)
+        switcher.buttons["音频"].tap()
+        XCTAssertTrue(switcher.buttons["音频"].isSelected)
+        switcher.buttons["全部"].tap()
+        let favoritesSize = switcher.frame.size
+        keepScreenshot(app, name: "收藏-全部")
         let link = app.navigationBars.buttons["推荐收藏"]
         XCTAssertTrue(link.waitForExistence(timeout: 8))
         link.tap()
@@ -16,8 +32,11 @@ final class LibraryJourneyTests: XCTestCase {
         XCTAssertTrue(manga.exists && video.exists)
         XCTAssertFalse(app.buttons["media-5"].exists)
         XCTAssertLessThan(manga.frame.minX, video.frame.minX)
+        XCTAssertEqual(switcher.buttons.count, 3)
+        XCTAssertEqual(switcher.frame.size, favoritesSize)
         keepScreenshot(app, name: "推荐收藏")
-        app.buttons["视频"].firstMatch.tap()
+        switcher.buttons["视频"].tap()
+        XCTAssertTrue(switcher.buttons["视频"].isSelected)
         XCTAssertTrue(video.waitForExistence(timeout: 5))
         XCTAssertTrue(manga.waitForNonExistence(timeout: 5))
         XCTAssertFalse(app.buttons["media-5"].exists)
@@ -63,11 +82,7 @@ final class LibraryJourneyTests: XCTestCase {
     @MainActor func testLibraryMediaKindSwitcher() async throws {
         let app = try await startFixture()
         switchTab("媒体库", in: app)
-        let switcher = if #available(iOS 26.0, *) {
-            app.tabBars["library-media-kind"]
-        } else {
-            app.segmentedControls["library-media-kind"]
-        }
+        let switcher = mediaKindSwitcher(in: app)
         XCTAssertTrue(switcher.waitForExistence(timeout: 5))
         let all = switcher.buttons["全部"]
         XCTAssertTrue(all.isSelected)
@@ -404,7 +419,8 @@ final class LibraryJourneyTests: XCTestCase {
     }
 
     @MainActor func testVideoPlaylistAndCinemaControls() async throws {
-        let app = try await startFixture()
+        // A resumed eight-second fixture can otherwise auto-advance during the manual switch check.
+        let app = try await startFixture(extraArguments: ["-videoPlaybackOrder", "pauseAtEnd"])
         switchTab("媒体库", in: app)
         app.buttons["视频"].tap()
         let video = app.buttons["media-2"]
@@ -433,6 +449,15 @@ final class LibraryJourneyTests: XCTestCase {
         XCTAssertTrue(app.buttons["video-favorite-toggle"].exists)
         XCTAssertTrue(app.buttons["video-more-menu"].exists)
         XCTAssertTrue(lockButton.exists)
+
+        app.buttons["video-fullscreen-toggle"].tap()
+        XCTAssertTrue(app.buttons["video-aspect-toggle"].waitForExistence(timeout: 5))
+        let landscape = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        landscape.name = "视频播放器-横屏"
+        landscape.lifetime = .keepAlways
+        add(landscape)
+        app.buttons["video-fullscreen-toggle"].tap()
+        XCTAssertTrue(app.buttons["video-aspect-toggle"].waitForNonExistence(timeout: 5))
 
         let startPosition = position.label
         playlistButton.tap()

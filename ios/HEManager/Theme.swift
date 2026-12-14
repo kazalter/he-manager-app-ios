@@ -309,25 +309,22 @@ extension View {
 /// Shared frosted dark-glass styling for full-screen video player and reader overlays.
 enum HECinemaGlass {
     static func circleBackground(tinted: Bool = false) -> some View {
-        Circle()
-            .fill(.ultraThinMaterial)
-            .overlay(
-                Circle().fill(tinted ? HETheme.accentFill.opacity(0.54) : Color.black.opacity(0.50))
-            )
-            .overlay(
-                Circle().strokeBorder(.white.opacity(tinted ? 0.38 : 0.22), lineWidth: 0.6)
-            )
+        background(in: Circle(), tinted: tinted)
     }
 
     static func capsuleBackground(tinted: Bool = false) -> some View {
-        Capsule()
-            .fill(.ultraThinMaterial)
-            .overlay(
-                Capsule().fill(tinted ? HETheme.accentFill.opacity(0.54) : Color.black.opacity(0.50))
-            )
-            .overlay(
-                Capsule().strokeBorder(.white.opacity(tinted ? 0.38 : 0.22), lineWidth: 0.6)
-            )
+        background(in: Capsule(), tinted: tinted)
+    }
+
+    @ViewBuilder
+    private static func background<S: InsettableShape>(in shape: S, tinted: Bool) -> some View {
+        if #available(iOS 26.0, *) {
+            Color.clear.glassEffect(.regular.tint(tinted ? HETheme.accentFill : .black.opacity(0.24)), in: shape)
+        } else {
+            shape.fill(.ultraThinMaterial)
+                .overlay(shape.fill(tinted ? HETheme.accentFill.opacity(0.54) : Color.black.opacity(0.50)))
+                .overlay(shape.strokeBorder(.white.opacity(tinted ? 0.38 : 0.22), lineWidth: 0.6))
+        }
     }
 
     static func panelBackground(cornerRadius: CGFloat = 20) -> some View {
