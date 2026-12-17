@@ -10,7 +10,7 @@ extension LoginSession {
 }
 
 struct WebTool: View {
-    enum Presentation { case standard, bd2 }
+    enum Presentation { case standard, bd2, crossCore }
 
     let title: String
     let route: String
@@ -50,11 +50,13 @@ struct WebTool: View {
             if fullscreen {
                 Color(red: 17 / 255, green: 23 / 255, blue: 32 / 255).ignoresSafeArea()
             }
-            if presentation == .bd2 { CharacterNavigationGestures().allowsHitTesting(false) }
+            if presentation != .standard { CharacterNavigationGestures().allowsHitTesting(false) }
         }
         .overlay(alignment: .topLeading) {
             if fullscreen {
-                Button { exitRequest += 1 } label: {
+                Button {
+                    if presentation == .crossCore { fullscreen = false } else { exitRequest += 1 }
+                } label: {
                     Image(systemName: "arrow.down.right.and.arrow.up.left")
                         .font(.body.weight(.semibold))
                         .foregroundStyle(.white)
@@ -64,17 +66,24 @@ struct WebTool: View {
                 .buttonStyle(.plain)
                 .padding(8)
                 .accessibilityLabel("退出全屏")
-                .accessibilityIdentifier("bd2-exit-fullscreen")
+                .accessibilityIdentifier(presentation == .crossCore ? "crosscore-exit-fullscreen" : "bd2-exit-fullscreen")
             }
         }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
-        .navigationBarBackButtonHidden(presentation == .bd2)
+        .navigationBarBackButtonHidden(presentation != .standard)
         .toolbar(fullscreen ? .hidden : .automatic, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
         .statusBarHidden(fullscreen)
         .toolbar {
-            if presentation == .bd2 {
+            if presentation == .crossCore && !loading && problem == nil {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { fullscreen = true } label: {
+                        Label("全屏", systemImage: "arrow.up.left.and.arrow.down.right")
+                    }
+                }
+            }
+            if presentation != .standard {
                 ToolbarItem(placement: .topBarLeading) {
                     Button { dismiss() } label: { Label("返回", systemImage: "chevron.backward") }
                 }
@@ -109,6 +118,10 @@ private struct ToolBrowser: UIViewRepresentable {
             config.userContentController.addUserScript(WKUserScript(source: BD2Embedding.script,
                 injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
         }
+        if presentation == .crossCore {
+            config.userContentController.addUserScript(WKUserScript(source: CrossCoreEmbedding.style,
+                injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
+        }
         // Only the same API origin can reuse the native session. A separately hosted
         // web interface signs in through its own normal form in this account's store.
         if session.webBase == session.base, let origin = Self.origin(url),
@@ -126,7 +139,7 @@ private struct ToolBrowser: UIViewRepresentable {
         let browser = WKWebView(frame: .zero, configuration: config)
         browser.navigationDelegate = context.coordinator
         browser.allowsBackForwardNavigationGestures = presentation == .standard
-        if presentation == .bd2 {
+        if presentation != .standard {
             browser.scrollView.bounces = false
             browser.scrollView.contentInsetAdjustmentBehavior = .never
             browser.scrollView.pinchGestureRecognizer?.isEnabled = false
@@ -135,13 +148,18 @@ private struct ToolBrowser: UIViewRepresentable {
         return browser
     }
     func updateUIView(_ view: WKWebView, context: Context) {
+        if presentation == .crossCore, context.coordinator.expanded != fullscreen {
+            context.coordinator.expanded = fullscreen
+            view.evaluateJavaScript("document.documentElement.classList.toggle('he-cc-full', \(fullscreen))",
+                                    in: nil, in: .defaultClient, completionHandler: nil)
+        }
         guard presentation == .bd2, context.coordinator.exitRequest != exitRequest else { return }
         context.coordinator.exitRequest = exitRequest
         view.evaluateJavaScript(BD2Embedding.exitFullscreen, in: nil, in: .defaultClient, completionHandler: nil)
     }
 
     static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
-        guard coordinator.parent.presentation == .bd2 else { return }
+        guard coordinator.parent.presentation != .standard else { return }
         view.navigationDelegate = nil
         view.configuration.userContentController.removeScriptMessageHandler(forName: BD2Embedding.handler,
                                                                              contentWorld: .defaultClient)
@@ -158,6 +176,7 @@ private struct ToolBrowser: UIViewRepresentable {
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         let parent: ToolBrowser
         var exitRequest: Int
+        var expanded = false
 
         init(_ parent: ToolBrowser) {
             self.parent = parent
@@ -208,13 +227,44 @@ private struct ToolBrowser: UIViewRepresentable {
     }
 }
 
+// Expand the current canvas without reloading the scene or losing its camera.
+private enum CrossCoreEmbedding {
+    static let style = #"""
+    (() => {
+        const style = document.createElement('style');
+        style.textContent = `
+            #he-main-content { overflow-y: auto !important; overflow-x: hidden; }
+            .cc-layout input, .cc-layout select { font-size: 16px; }
+            .cc-layout .stage button[title="全屏"] { display: none; }
+            .he-cc-full #app :has(.cc-layout .stage) {
+                contain: none !important; transform: none !important; overflow: visible !important;
+                backdrop-filter: none !important; filter: none !important;
+            }
+            .he-cc-full .cc-layout .stage {
+                position: fixed !important; inset: 0 !important; z-index: 9999;
+                width: 100vw; height: 100dvh !important; border-radius: 0;
+            }
+            .he-cc-full .cc-layout .stage .controls {
+                top: max(8px, env(safe-area-inset-top)); right: max(8px, env(safe-area-inset-right));
+                max-width: calc(100% - 72px - env(safe-area-inset-left) - env(safe-area-inset-right));
+                flex-wrap: wrap; justify-content: flex-end;
+            }
+            .he-cc-full .cc-layout .stage .picker {
+                left: max(8px, env(safe-area-inset-left)); bottom: max(8px, env(safe-area-inset-bottom));
+            }
+        `;
+        document.head.append(style);
+    })();
+    """#
+}
+
 private enum BD2Embedding {
     static let handler = "bd2Fullscreen"
     static let exitFullscreen = #"document.querySelector('.bd2-stage-full .bd2-camera-controls button[aria-label="退出全屏"]')?.click()"#
 
     static let script = #"""
     (() => {
-        if (location.hash.split('?')[0] !== '#/bd2-spine') return;
+        if (!['#/bd2-spine', '#/live2d'].includes(location.hash.split('?')[0])) return;
         document.documentElement.classList.add('he-ios-bd2');
         const style = document.createElement('style');
         style.textContent = `

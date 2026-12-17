@@ -71,11 +71,14 @@ struct MoreView: View {
                         NavigationLink { DownloadCenterView() } label: { row("下载任务", "arrow.down.circle", tint: .cyan) }
                     }
                 }
-                Section("图鉴") {
+                Section("Live2D 图鉴") {
                     NavigationLink {
-                        WebTool(title: "BD2 动态", route: "/bd2-spine?embed=true", presentation: .bd2)
+                        WebTool(title: "BD2 动态", route: "/live2d?game=bd2&embed=true", presentation: .bd2)
                     } label: { row("BD2 动态", "figure.dance", tint: .pink) }
                     NavigationLink { Live2DGalleryView() } label: { row("碧蓝航线", "water.waves", tint: .blue) }
+                    NavigationLink {
+                        WebTool(title: "交错战线", route: "/live2d?game=crosscore&embed=true", presentation: .crossCore)
+                    } label: { row("交错战线", "hand.tap", tint: .purple) }
                 }
                 if session.account.isAdmin {
                     Section("管理") {

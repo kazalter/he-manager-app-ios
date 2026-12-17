@@ -1423,7 +1423,11 @@ final class LibraryJourneyTests: XCTestCase {
         XCTAssertTrue(element("assistant-disabled", in: app).waitForExistence(timeout: 10))
         popToMoreRoot(app)
 
-        // 6. M5 Galleries (BD2 & Live2D)
+        // Interactive galleries are available to every signed-in account.
+        tapMoreRow("交错战线", in: app)
+        XCTAssertTrue(app.navigationBars["交错战线"].waitForExistence(timeout: 8))
+        popToMoreRoot(app)
+
         tapMoreRow("BD2 动态", in: app)
         XCTAssertTrue(app.navigationBars["BD2 动态"].waitForExistence(timeout: 8))
         popToMoreRoot(app)
@@ -1440,7 +1444,7 @@ final class LibraryJourneyTests: XCTestCase {
         switchTab("更多", in: app)
         popToMoreRoot(app)
 
-        for visible in ["创作者", "数据看板", "标签管理", "BD2 动态", "碧蓝航线"] {
+        for visible in ["创作者", "数据看板", "标签管理", "BD2 动态", "碧蓝航线", "交错战线"] {
             XCTAssertTrue(scrollDownTo(app.buttons[visible].firstMatch, in: app, maxSwipes: 4) || scrollUpTo(app.buttons[visible].firstMatch, in: app, maxSwipes: 4),
                           "普通用户应能看到「\(visible)」")
         }
